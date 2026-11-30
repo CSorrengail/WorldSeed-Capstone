@@ -4230,9 +4230,7 @@ public partial class MainWindow : Window
 
     private void RefreshGameDataView()
     {
-        var selectedTypeId = GameDataEntityTypeList.SelectedIndex is var typeIndex && typeIndex >= 0 && typeIndex < _gameDataEntityTypes.Count
-            ? _gameDataEntityTypes[typeIndex].Id
-            : null;
+        var selectedTypeId = (GameDataEntityTypeList.SelectedItem as GameDataEntityTypeItem)?.Id;
         var selectedInstanceId = GameDataEntityList.SelectedIndex is var instanceIndex && instanceIndex >= 0 && instanceIndex < _gameDataEntityInstances.Count
             ? _gameDataEntityInstances[instanceIndex].Id
             : null;
@@ -4247,6 +4245,8 @@ public partial class MainWindow : Window
             SetGameDataEntryCapability(false, _activeGameSchema is null
                 ? "Activate a saved schema proposal in the Schema workspace before adding game data."
                 : "Reload the project to try loading its game-data document again.");
+            GameDataFieldsPanel.Children.Clear();
+            GameDataTypeCountText.Text = "No Active Content Types";
             GameDataEntityTypeList.ItemsSource = Array.Empty<GameDataEntityTypeItem>();
             GameDataEntityList.ItemsSource = Array.Empty<GameDataEntityInstanceItem>();
             GameDataEntityEditor.Text = "Select an entry or add one from a content type.";
@@ -4274,14 +4274,15 @@ public partial class MainWindow : Window
                 var entityTypeId = instance["entityTypeId"]?.GetValue<string>();
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(entityTypeId)) continue;
                 var typeName = _gameDataEntityTypes.SingleOrDefault(type => type.Id == entityTypeId)?.Name ?? entityTypeId;
-                _gameDataEntityInstances.Add(new GameDataEntityInstanceItem(id, entityTypeId, typeName));
+                var displayName = instance["values"]?["name"] is JsonValue named && named.TryGetValue<string>(out var label) ? label : null;
+                _gameDataEntityInstances.Add(new GameDataEntityInstanceItem(id, entityTypeId, typeName, displayName));
             }
             var valueTypeCount = (schema["valueTypes"] as JsonArray)?.Count ?? 0;
             var savedProposalHasUpdates = _schemaProposal is not null && !ActiveSchemaMatchesSavedProposal();
             ActiveSchemaText.Text = $"{_activeGameSchema.Name}\nRevision {_activeGameSchema.Revision}; {_gameDataEntityTypes.Count} content type(s), {valueTypeCount} categor{(valueTypeCount == 1 ? "y" : "ies")}.";
-            GameDataEntityTypeList.ItemsSource = _gameDataEntityTypes.ToArray();
+            FilterGameDataTypes(selectedTypeId);
             GameDataEntityList.ItemsSource = _gameDataEntityInstances.ToArray();
-            GameDataEntityTypeList.SelectedIndex = selectedTypeId is null ? -1 : _gameDataEntityTypes.FindIndex(type => type.Id == selectedTypeId);
+
             GameDataEntityList.SelectedIndex = selectedInstanceId is null ? -1 : _gameDataEntityInstances.FindIndex(item => item.Id == selectedInstanceId);
             GameDataJsonText.Text = PrettyJson(_projectGameData.DataJson);
             if (_gameDataEntityTypes.Count == 0)
@@ -4313,7 +4314,7 @@ public partial class MainWindow : Window
     private void RefreshGameDataControls()
     {
         var hasDocument = _activeGameSchema is not null && _projectGameData is not null && _gameDataEntityTypes.Count > 0;
-        AddGameDataEntityButton.IsEnabled = hasDocument && GameDataEntityTypeList.SelectedIndex >= 0;
+        AddGameDataEntityButton.IsEnabled = hasDocument && GameDataEntityTypeList.SelectedItem is GameDataEntityTypeItem;
         RemoveGameDataEntityButton.IsEnabled = hasDocument && GameDataEntityList.SelectedIndex >= 0;
         ApplyGameDataEntityButton.IsEnabled = hasDocument && GameDataEntityList.SelectedIndex >= 0;
         ValidateAndSaveGameDataButton.IsEnabled = hasDocument;
@@ -4352,6 +4353,8 @@ public partial class MainWindow : Window
         var index = GameDataEntityList.SelectedIndex;
         if (_projectGameData is null || index < 0 || index >= _gameDataEntityInstances.Count)
         {
+            GameDataFieldsPanel.Children.Clear();
+            GameDataFieldsPanel.Children.Add(new TextBlock { Text = "Select A Saved Entry Or Create One For The Content You Need.", TextWrapping = TextWrapping.Wrap });
             RefreshGameDataControls();
             return;
         }
@@ -4360,7 +4363,9 @@ public partial class MainWindow : Window
             var root = ParseJsonObject(_projectGameData.DataJson, "The saved game-data document is not a JSON object.");
             var selected = _gameDataEntityInstances[index];
             var entry = (root["entityInstances"] as JsonArray)?.OfType<JsonObject>().SingleOrDefault(candidate => candidate["id"]?.GetValue<string>() == selected.Id);
+            _gameDataFormSnapshotJson = null;
             GameDataEntityEditor.Text = entry is null ? "Selected entry is no longer present." : PrettyJson(entry.ToJsonString());
+            GameDataEntityEditor_TextChanged(null, null!);
         }
         catch (Exception ex)
         {
@@ -4370,17 +4375,57 @@ public partial class MainWindow : Window
         RefreshGameDataControls();
     }
 
+    private bool _updatingGameDataForm;
+    private string? _gameDataFormSnapshotJson;
+
+    private void GenerateSelectedGameDataType_Click(object? sender, RoutedEventArgs e)
+    {
+        WorkspaceTabs.SelectedIndex = 4;
+    }
+
+    private void GameDataTypeSearch_TextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (GameDataEntityTypeList is not null) FilterGameDataTypes((GameDataEntityTypeList.SelectedItem as GameDataEntityTypeItem)?.Id);
+    }
+
+    private void FilterGameDataTypes(string? selectedId)
+    {
+        var search = GameDataTypeSearch.Text?.Trim() ?? "";
+        var visible = _gameDataEntityTypes.Where(type => type.Name.Contains(search, StringComparison.OrdinalIgnoreCase) || type.Id.Contains(search, StringComparison.OrdinalIgnoreCase)).OrderBy(type => type.Name).ToArray();
+        GameDataEntityTypeList.ItemsSource = visible;
+        GameDataEntityTypeList.SelectedItem = visible.FirstOrDefault(type => type.Id == selectedId);
+        GameDataTypeCountText.Text = $"{visible.Length} Of {_gameDataEntityTypes.Count} Available Types — No Entry Is Required For Each Type.";
+    }
+
+    private void GameDataEntityEditor_TextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (_updatingGameDataForm || GameDataFieldsPanel is null || GameDataEntityEditor.Text == _gameDataFormSnapshotJson) return;
+        GameDataFieldsPanel.Children.Clear();
+        if (_activeGameSchema is null) return;
+        try
+        {
+            var entry = ParseJsonObject(GameDataEntityEditor.Text ?? "", "Select An Entry To Edit Its Fields.");
+            var schema = ParseJsonObject(_activeGameSchema.SchemaJson, "The Active Schema Cannot Be Read.");
+            GameDataFieldsPanel.Children.Add(GameDataEntryForm.Build(schema, entry, () =>
+            {
+                _updatingGameDataForm = true;
+                try { _gameDataFormSnapshotJson = PrettyJson(entry.ToJsonString()); GameDataEntityEditor.Text = _gameDataFormSnapshotJson; }
+                finally { _updatingGameDataForm = false; }
+            }, _projectGameData is null ? null : ParseJsonObject(_projectGameData.DataJson, "Invalid Game Data.")["entityInstances"] as JsonArray));
+        }
+        catch (Exception ex) when (ex is GameDataFormatException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        { GameDataFieldsPanel.Children.Add(new TextBlock { Text = "Select An Entry To Edit. If Advanced JSON Is Incomplete, Correct It There First.", TextWrapping = TextWrapping.Wrap }); }
+    }
+
     private void GameDataEntityTypeList_SelectionChanged(object? sender, SelectionChangedEventArgs e) => RefreshGameDataControls();
 
     private void AddGameDataEntity_Click(object? sender, RoutedEventArgs e)
     {
-        var index = GameDataEntityTypeList.SelectedIndex;
-        if (_projectGameData is null || index < 0 || index >= _gameDataEntityTypes.Count) return;
+        if (_projectGameData is null || GameDataEntityTypeList.SelectedItem is not GameDataEntityTypeItem type) return;
         try
         {
             var root = ParseJsonObject(_projectGameData.DataJson, "The saved game-data document is not a JSON object.");
             var entries = root["entityInstances"] as JsonArray ?? throw new GameDataFormatException("Game data requires an entityInstances array.");
-            var type = _gameDataEntityTypes[index];
             var id = $"{type.Id}-{Guid.NewGuid():N}"[..Math.Min(type.Id.Length + 9, type.Id.Length + 33)];
             var schema = ParseJsonObject(_activeGameSchema?.SchemaJson ?? string.Empty, "The active schema snapshot is not a JSON object.");
             entries.Add(GameDataEntryTemplateService.Create(schema, type.Id, id));
@@ -4444,7 +4489,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ValidateAndSaveGameData_Click(object? sender, RoutedEventArgs e)
+    private async void ValidateAndSaveGameData_Click(object? sender, RoutedEventArgs e) => await SaveGameDataAsync();
+
+    internal async Task SaveGameDataAsync()
     {
         if (_activeGameSchema is null || _projectGameData is null) return;
         if (!TryApplySelectedGameDataEntry(out var applyMessage))
@@ -4803,9 +4850,9 @@ public partial class MainWindow : Window
     {
         public override string ToString() => Name;
     }
-    private sealed record GameDataEntityInstanceItem(string Id, string EntityTypeId, string EntityTypeName)
+    private sealed record GameDataEntityInstanceItem(string Id, string EntityTypeId, string EntityTypeName, string? DisplayName = null)
     {
-        public override string ToString() => $"{EntityTypeName}: {Id}";
+        public override string ToString() => string.IsNullOrWhiteSpace(DisplayName) ? $"Unnamed {EntityTypeName} ({Id[^Math.Min(6, Id.Length)..]})" : $"{DisplayName} ({EntityTypeName})";
     }
     private sealed record ContentProposalListItem(ContentProposal Proposal, string State)
     {
