@@ -87,7 +87,7 @@ public sealed partial class RuleDraftingService
             var allowedSources = available.Select(passage => passage.SourceNoteId).ToHashSet(StringComparer.Ordinal);
             var schema = RuleDraftResponseSchema.Create(allowedSources.Select(id => reverseSources[id]).ToHashSet(StringComparer.Ordinal), aliasPassages);
             schema["properties"]!["draft"]!["properties"]!["rules"]!["minItems"] = 0;
-            schema["properties"]!["draft"]!["properties"]!["rules"]!["maxItems"] = 8;
+            schema["properties"]!["draft"]!["properties"]!["rules"]!["maxItems"] = MaximumIntakePassages;
             schema["properties"]!["draft"]!["properties"]!["concepts"]!["maxItems"] = 4;
             schema["properties"]!["passageNotes"] = JsonNode.Parse("""{"type":"array","items":{"type":"object","additionalProperties":false,"required":["passageId","disposition","reason"],"properties":{"passageId":{"type":"string"},"disposition":{"type":"string","enum":["metadata","unresolved"]},"reason":{"type":"string","minLength":1,"maxLength":500}}}}""");
             schema["properties"]!["passageNotes"]!["items"]!["properties"]!["passageId"]!["enum"] = new JsonArray(batch.Select(part => (JsonNode?)JsonValue.Create(reversePassages[part.Fragment.Id])).ToArray());
@@ -129,7 +129,7 @@ public sealed partial class RuleDraftingService
                     else
                     {
                         var draft = parsed.Draft!;
-                        if (draft.Rules.Count > 8) throw new RuleDraftFormatException("The bounded draft exceeded its rule budget.");
+                        if (draft.Rules.Count > MaximumIntakePassages) throw new RuleDraftFormatException("The bounded draft exceeded its rule budget.");
                         var notes = ReadPassageNotes(root, passageAliases, batch);
                         bool Supports(RuleSourceSupport support, IntakePart part) =>
                             support.PassageId == part.Fragment.Id || support.PassageId == part.Original.Id ||

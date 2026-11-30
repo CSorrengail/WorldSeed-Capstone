@@ -16,7 +16,7 @@ public class BoundedSourceIntakeTests
         var model = new ExtractionModel();
         var result = await new RuleDraftingService(model).AdvanceWithTranscriptAsync(Conversation(source));
 
-        Assert.Equal(3, model.Requests.Count);
+        Assert.Equal(2, model.Requests.Count);
         Assert.Equal(14, result.Turn.Draft!.Rules.Count);
         Assert.Equal(14, result.Turn.Draft.Rules.Select(rule => rule.Id).Distinct().Count());
         Assert.All(model.Requests, request =>
@@ -64,7 +64,7 @@ public class BoundedSourceIntakeTests
     [Fact]
     public async Task Metadata_only_batches_are_accounted_for_without_inventing_rules()
     {
-        var source = string.Join(" ", Enumerable.Repeat("This chapter contains examples.", 6)) + " Every character gains one point.";
+        var source = string.Join(" ", Enumerable.Repeat("This chapter contains examples.", 6)) + "\n\nEvery character gains one point.";
         var model = new ExtractionModel((request, _) => Targets(request).All(target => target.Text.StartsWith("This chapter"))
             ? Response([], new JsonArray(Targets(request).Select(target => (JsonNode)new JsonObject
             { ["passageId"] = target.Id, ["disposition"] = "metadata", ["reason"] = "Chapter navigation." }).ToArray())) : null);
@@ -89,7 +89,7 @@ public class BoundedSourceIntakeTests
         };
         var result = await new RuleDraftingService(model).AdvanceAsync(conversation);
 
-        Assert.Equal(2, model.Requests.Count);
+        Assert.Single(model.Requests);
         Assert.All(model.Requests, request => Assert.Contains(request.Messages, message => message.Content.StartsWith("Saved designer answers:") && message.Content.Contains(answer)));
         Assert.All(result.Draft!.Rules.SelectMany(rule => rule.SourceSupport), support =>
         {
@@ -141,8 +141,8 @@ public class BoundedSourceIntakeTests
     public async Task Batches_have_following_context_without_drafting_it_twice()
     {
         var model = new ExtractionModel();
-        await new RuleDraftingService(model).AdvanceAsync(Conversation(string.Join(" ", Enumerable.Range(1, 8).Select(index => $"Rule {index} applies."))));
-        Assert.Contains(model.Requests[0].Messages, message => message.Content.StartsWith("Read-only neighboring context:") && message.Content.Contains("Rule 7 applies.") && message.Content.Contains("Rule 8 applies."));
+        await new RuleDraftingService(model).AdvanceAsync(Conversation(string.Join(" ", Enumerable.Range(1, 14).Select(index => $"Rule {index} applies."))));
+        Assert.Contains(model.Requests[0].Messages, message => message.Content.StartsWith("Read-only neighboring context:") && message.Content.Contains("Rule 13 applies.") && message.Content.Contains("Rule 14 applies."));
     }
 
     private static List<(string Id, string Note, string Text)> Targets(LlmChatRequest request) => Regex.Matches(
