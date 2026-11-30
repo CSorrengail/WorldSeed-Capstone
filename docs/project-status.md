@@ -24,6 +24,79 @@ preserved at `backup/main-before-test-doc-squash-20261107`.
 
 ## Current Development Task
 
+**Nontechnical Schema Clarification And Designer Choices (2026-11-30),
+cumulative iteration 35, `acd93c4`.** Owner reported an Acolyte language-choice
+rule prompting for technical content-type fields/ID/name. Prompt now assigns
+implementation representation to WorldSeed; a guard retries detected technical
+questions internally and safely fails repeated ones rather than exposing them.
+Genuine questions about missing game decisions remain supported. This detection
+is heuristic, not a guarantee that every possible technical paraphrase is caught.
+
+Ask Later persists an incomplete/deferred outcome and keeps the selected rule(s)
+queued while processing other items; pressing Process Queue starts a fresh pass
+and retries deferred items. No Answer Needed records a designer text-only choice,
+without changing the rule text or creating a structure, then continues. Both save
+before dismissing the question; failures retain the pending question. Global
+discovery can skip the pending plan. Clarification-request popup architecture is
+otherwise unchanged; these buttons are on the Schema tab clarification panel.
+
+Developer checks: two technical/game-question tests and two headless choice tests
+passed. Independent QA verified exact `acd93c4`: 60 SchemaTranslation tests passed, one
+live-model opt-in skipped, and 20 scoped discovery/clarification headless checks
+passed. Evidence at
+`artifacts/qa/20261130-schema-question-options`. No live model calls, user-data
+writes, or process termination. Latest verified functional revision: `acd93c4`.
+This bounded fix cycle is complete. Prior queue/discovery and current clarification
+notes are consolidated in one documentation commit; real-model case remains for
+manual retry after rebuilding.
+
+**Unfinished-Only Schema Discovery (2026-11-30), cumulative iteration 34,
+`645a413`.** Owner requested whole-project builds exclude completed rules using
+the same criterion as Hide Completed Rules. Discovery now filters on current
+`IsSchemaProcessed` assessments regardless of checkbox state. Empty unfinished
+scope makes no model requests. Explicit manual queue processing is unchanged;
+designers may still deliberately queue a completed rule. Legacy citations/name
+matches remain unassessed, not automatically complete. No Content/Game Data
+features changed. Independent QA passed all 16 scoped schema tests on exact `645a413`; evidence:
+`artifacts/qa/20261130-unfinished-schema/report.md`. This bugfix cycle is complete.
+Latest verified functional revision: `645a413`. No live model calls or user-data
+writes; no unrelated development started. Testing notes await the next batched
+documentation commit.
+
+**Sequential Schema Queue And Cohesive Intake (2026-11-30), cumulative
+iterations 32–33, `2c32d64` and `6fd258a`, with corrections `5442cde` and
+`c88e06b`.** Owner authorized work with 94%
+five-hour / 99% weekly allowance. The exposed queue now only schedules the
+individual rule processor, with a fixed list for each pass. Whole-project
+discovery is separate and collapsed; it never determines the queue scope.
+Stop After Current Rule awaits the active request/validation/save, retaining
+remaining items for another pass. Failed items stay queued without being retried
+indefinitely in that pass; independent items continue, with a final failure
+summary. Clarification still pauses the queue to preserve answer ownership.
+Per-item position and elapsed time are displayed.
+
+Source citation anchors and saved project records are unchanged. New extraction
+uses paragraph grouping and heading context with a bounded 12-passage/4,800-
+character target budget, retaining the existing split/recovery/output limits.
+Working-rule preparation can combine compatible statements for the same mechanic
+with all supporting citations. Existing saved rules are not automatically merged
+or renumbered. This is not a claim of a measured full-corpus speedup or model
+semantic correctness; long lists/tables may still require bounded fragments.
+
+Independent QA initially found four old-boundary fixture failures. The 12-passage
+request budget now also permits 12 rules within the unchanged 3,200-token output
+cap, avoiding unnecessary retries on twelve distinct mechanics. Fixtures retain
+citation, coverage, metadata and neighboring-context assertions with updated
+boundaries. Corrected `5442cde` passed 27 RuleDrafting, 27 WorkingRules, and 13 scoped
+headless checks. Queue actions now wrap on narrow windows (`c88e06b`), with final 13/13 focused
+headless checks passing on exact `c88e06b`. Evidence: `artifacts/qa/20261130-queue-ingestion`.
+Advisor found no material architecture blocker; GREEN on grouping/provenance and
+compatible formalization. No live-model calls, application termination, or user-data
+writes. Latest verified revision: `c88e06b`. This bounded cycle is complete; next action
+is owner manual testing with the rebuilt desktop/API. Live-model
+speed/semantic fidelity and real-corpus outcome remain unverified. Documentation
+updates are pending the next consolidated documentation commit.
+
 **Explicit Schema Rule Outcomes (2026-11-25), cumulative iteration 31,
 `dc1f60a`.** Owner approved the correction after actual rules for an educational
 disclaimer, combat design intent, and condition interpretation produced unrelated

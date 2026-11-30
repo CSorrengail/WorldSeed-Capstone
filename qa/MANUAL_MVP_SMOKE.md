@@ -1,5 +1,38 @@
 # Normal Launcher MVP Smoke Check
 
+- **Schema clarification choices (`acd93c4`):** Queue a rule that needs a game
+  decision plus another rule. Ask Later should dismiss the question, leave its
+  rule unfinished/queued and process the other rule; Process Queue later retries
+  the deferred item. No Answer Needed should retain the original rule as text,
+  save that decision and continue without creating a structure. Technical prompts
+  about IDs/nullable fields/content-type structure should be corrected internally
+  or fail safely; genuine game questions can still appear. Rebuild once before
+  testing; this does not modify an already-open application.
+
+- **Unfinished-only discovery (`645a413`):** In Schema, choose Discover Unfinished
+  Rules with completed and incomplete rules present. Expect only unfinished rules
+  in discovery, with Hide Completed Rules either on or off. If all are complete,
+  expect a no-work message and no model wait. Explicitly queuing a completed rule
+  for rechecking is still allowed.
+
+## Sequential Queue And Intake — 2026-11-30
+
+After closing WorldSeed, rebuild once with `RunWorldSeed.bat --rebuild`.
+
+- **Queue scope:** In Schema, queue three specific rules and choose Process Queue.
+  Expect only those rules, in order, with item position and elapsed time. Whole
+  Project Discovery is separate and does not run as part of processing the queue.
+- **Safe stop:** While a rule is processing, choose Stop After Current Rule.
+  Expect it to finish/save, with remaining items queued. Process Queue resumes
+  remaining work. A failed item stays queued for retry; successful items stay saved.
+  A clarification still pauses for its answer.
+- **Source grouping:** Process a small new note with a heading, a paragraph
+  containing a requirement and exception, and a separate mechanic. Expect all
+  facts and original citations retained, with related statements allowed to form
+  complete rules. In Rules, compatible statements may share one rule and multiple
+  citations. Do not rebuild an existing project merely to test this; saved rules
+  are not automatically consolidated.
+
 ## Explicit Schema Outcomes — 2026-11-25 (`dc1f60a`)
 
 Close WorldSeed and run `RunWorldSeed.bat --rebuild` once for the new desktop/API.
