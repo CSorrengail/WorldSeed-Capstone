@@ -916,7 +916,7 @@ public partial class MainWindow : Window
     private void StopSchemaQueue_Click(object? sender, RoutedEventArgs e)
     {
         _stopSchemaQueueRequested = true;
-        SchemaStatusText.Text = "Stopping After The Current Rule Finishes And Saves. Remaining Rules Stay Queued.";
+        SchemaStatusText.Text = "Stopping At The Next Safe Boundary. Finished Work Will Be Kept; No Further Items Will Start.";
         RefreshSchemaQueueControls();
     }
 
@@ -1204,6 +1204,7 @@ public partial class MainWindow : Window
         }
 
         _deferredSchemaRuleIds.Clear();
+        _stopSchemaQueueRequested = false;
         _buildingGameStructures = true;
         _pendingStructurePlans.Clear();
         _pendingStructureRelationships.Clear();
@@ -1248,6 +1249,7 @@ public partial class MainWindow : Window
 
     private async Task ContinueDiscoveredStructuresAsync(string model)
     {
+        _stopSchemaQueueRequested = false;
         _buildingGameStructures = true;
         RefreshSchemaQueueControls();
         try { await ContinueDiscoveredStructuresCoreAsync(model); }
@@ -1277,6 +1279,7 @@ public partial class MainWindow : Window
         while (_pendingStructurePlanIndex < _pendingStructurePlans.Count || _pendingStructureRelationships.Count > 0 ||
             _pendingStructureDiscoveryRules is { } pending && _pendingStructureDiscoveryOffset < pending.Rules.Count)
         {
+            if (_stopSchemaQueueRequested) break;
             if (_pendingStructurePlanIndex >= _pendingStructurePlans.Count && _pendingStructureDiscoveryRules is { } discoveryRules && _pendingStructureDiscoveryOffset < discoveryRules.Rules.Count)
             {
                 var batch = discoveryRules.Rules.Skip(_pendingStructureDiscoveryOffset).Take(SchemaStructureDiscoveryService.MaxRulesPerDiscoveryBatch).ToArray();
@@ -1337,7 +1340,9 @@ public partial class MainWindow : Window
         var built = _completedStructurePlans.Count;
         var failed = _structureFailures.ToArray();
         ClearPendingStructureWork();
-        SchemaStatusText.Text = failed.Length > 0 ? $"Saved {built} Game Structure(s); Skipped {failed.Length} Failed Item(s). Successful Work Was Kept. Failed Rules Remain Available For Retry." : built == 0
+        SchemaStatusText.Text = _stopSchemaQueueRequested
+            ? $"Discovery Stopped Safely. {built} Item(s) Saved This Run; All Previously Saved Work Was Kept. Discover Unfinished Rules To Continue Later."
+            : failed.Length > 0 ? $"Saved {built} Game Structure(s); Skipped {failed.Length} Failed Item(s). Successful Work Was Kept. Failed Rules Remain Available For Retry." : built == 0
             ? "No New Game Structures Were Saved. Existing Work Was Kept."
             : $"Built {built} Game Structure(s) From The Requested Working Rules. The Saved Proposal Is Still Editable And Non-Canonical.";
         if (failed.Length > 0) SchemaText.Text = "Failed Or Skipped Items\n\n" + string.Join("\n\n", failed);
@@ -1762,7 +1767,7 @@ public partial class MainWindow : Window
             : $"{queued} Rule(s) Queued. Each Runs Individually, In Order; No Additional Rules Are Discovered.";
         var readyForStructureBuild = _project is not null && _workingRuleSet is { Rules.Count: > 0 };
         BuildGameStructuresButton.IsEnabled = readyForStructureBuild && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
-        StopSchemaQueueButton.IsEnabled = _processingSchemaQueue && !_stopSchemaQueueRequested;
+        StopSchemaQueueButton.IsEnabled = (_processingSchemaQueue || _buildingGameStructures) && !_stopSchemaQueueRequested;
         BuildSchemaButton.IsEnabled = queued > 0 && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
         ClearSchemaQueueButton.IsEnabled = queued > 0 && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
     }

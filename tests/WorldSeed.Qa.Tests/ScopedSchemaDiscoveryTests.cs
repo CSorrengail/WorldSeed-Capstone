@@ -16,6 +16,41 @@ namespace WorldSeed.Qa.Tests;
 public sealed class ScopedSchemaDiscoveryTests
 {
     [AvaloniaTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Whole_project_stop_finishes_current_request_preserves_saved_work_and_can_restart(int stopOnRequest)
+    {
+        var discovery = """{"plans":[{"id":"habitat","name":"Habitat","kind":"contentType","workingRuleIds":["habitat-definition"],"rationale":"Reusable habitats."}]}""";
+        var handler = new SequencedOllamaHandler(stopOnRequest == 1
+            ? new[] { discovery, discovery, ProposalFor("habitat", "habitat-definition"), """{"plans":[]}""" }
+            : new[] { discovery, ProposalFor("habitat", "habitat-definition"), """{"plans":[]}""" });
+        var store = new SchemaProposalCaptureHandler();
+        using var model = new HttpClient(handler);
+        using var api = new HttpClient(store) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = CreateWindow(model, api);
+        try
+        {
+            handler.OnRequest = number =>
+            {
+                if (number != stopOnRequest) return;
+                Assert.True(window.FindControl<Button>("StopSchemaQueueButton")!.IsEnabled);
+                typeof(MainWindow).GetMethod("StopSchemaQueue_Click", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [null, new Avalonia.Interactivity.RoutedEventArgs()]);
+            };
+            async Task Run() => await (Task)typeof(MainWindow).GetMethod("BuildGameStructuresAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
+            await Run();
+            Assert.Equal(stopOnRequest, handler.RequestBodies.Count);
+            Assert.Equal(stopOnRequest == 2 ? 1 : 0, store.SavedProposals.Count);
+            Assert.Contains("Stopped Safely", window.FindControl<TextBlock>("SchemaStatusText")!.Text);
+            Assert.False(window.FindControl<Button>("StopSchemaQueueButton")!.IsEnabled);
+            handler.OnRequest = null;
+            await Run();
+            Assert.Single(store.SavedProposals);
+            Assert.Contains(store.SavedProposals.Single().DefinitionSources, source => source.DefinitionId == "habitat");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Clarification_can_be_deferred_or_retained_as_text_without_losing_other_queue_work(bool keepAsText)
