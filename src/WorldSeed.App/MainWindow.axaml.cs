@@ -91,6 +91,9 @@ public partial class MainWindow : Window
     private ActiveGameSchema? _activeGameSchema;
     private ProjectGameData? _projectGameData;
     private string? _pendingSchemaQuestion;
+    private IReadOnlyList<string> _pendingSchemaQuestionRuleIds = Array.Empty<string>();
+    private readonly HashSet<string> _deferredSchemaRuleIds = new(StringComparer.Ordinal);
+    private bool _resolvingSchemaQuestion;
     private string? _pendingContentApplicationProposalId;
     private bool _contentExpansionRunning;
     private bool _stopContentExpansionRequested;
@@ -727,7 +730,9 @@ public partial class MainWindow : Window
             await LoadSchemaProposalAsync(_project.Id);
             _schemaTransitionReview = null;
             _schemaQueueRuleIds.Clear();
+        _deferredSchemaRuleIds.Clear();
             _pendingSchemaQuestion = null;
+            _pendingSchemaQuestionRuleIds = Array.Empty<string>();
             ClearPendingStructureWork();
             _schemaClarifications.Clear();
             SchemaQuestionPanel.IsVisible = false;
@@ -898,7 +903,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void BuildSchema_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => await ProcessSchemaQueueAsync();
+    private async void BuildSchema_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        _deferredSchemaRuleIds.Clear();
+        await ProcessSchemaQueueAsync();
+    }
 
     private async void BuildGameStructures_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => await BuildGameStructuresAsync();
 
@@ -1088,6 +1097,7 @@ public partial class MainWindow : Window
     {
         if (_processingSchemaQueue || _buildingGameStructures || !string.IsNullOrWhiteSpace(_pendingSchemaQuestion)) return;
         _schemaQueueRuleIds.Clear();
+        _deferredSchemaRuleIds.Clear();
         ClearPendingStructureWork();
         RefreshSchemaView();
         SchemaStatusText.Text = "Schema work queue cleared.";
@@ -1095,9 +1105,49 @@ public partial class MainWindow : Window
 
     private async void SubmitSchemaAnswer_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => await SubmitSchemaAnswerAsync();
 
+    private async void DeferSchemaQuestion_Click(object? sender, RoutedEventArgs e) => await ResolveSchemaQuestionAsync(false);
+    private async void NoSchemaAnswerNeeded_Click(object? sender, RoutedEventArgs e) => await ResolveSchemaQuestionAsync(true);
+
+    internal async Task ResolveSchemaQuestionAsync(bool keepAsText)
+    {
+        if (_resolvingSchemaQuestion || string.IsNullOrWhiteSpace(_pendingSchemaQuestion) || _project is null || _workingRuleSet is null) return;
+        _resolvingSchemaQuestion = true;
+        SubmitSchemaAnswerButton.IsEnabled = DeferSchemaQuestionButton.IsEnabled = NoSchemaAnswerNeededButton.IsEnabled = false;
+        try
+        {
+            var ids = _pendingSchemaQuestionRuleIds.ToArray();
+            if (ids.Length == 0) throw new InvalidOperationException("The Question Has No Current Rule Context. Requeue The Rule Before Continuing.");
+            var reason = (keepAsText ? "Designer Chose To Keep The Rule As Text Without Answering. " : "Designer Deferred This Question. ") + _pendingSchemaQuestion;
+            await SaveSchemaAccountingAsync(ids.Select(id => new SchemaRuleOutcome(id, keepAsText ? "retainAsText" : "needsClarification", reason, Array.Empty<string>())).ToArray(), SavedSchemaForExtension());
+            _deferredSchemaRuleIds.UnionWith(ids);
+            if (keepAsText) _schemaQueueRuleIds.RemoveAll(id => ids.Contains(id, StringComparer.Ordinal));
+            _pendingSchemaQuestion = null;
+            _pendingSchemaQuestionRuleIds = Array.Empty<string>();
+            SchemaQuestionPanel.IsVisible = false;
+            SchemaAnswerText.Text = string.Empty;
+            RefreshSchemaView();
+            if (_pendingStructurePlanIndex < _pendingStructurePlans.Count)
+            {
+                _pendingStructurePlanIndex++;
+                if (ModelSelector.SelectedItem is string model) await ContinueDiscoveredStructuresAsync(model);
+            }
+            else await ProcessSchemaQueueAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Resolve Schema Clarification", ex);
+            SchemaStatusText.Text = "The Clarification Choice Could Not Be Saved. The Question And Queued Work Were Kept.";
+        }
+        finally
+        {
+            _resolvingSchemaQuestion = false;
+            SubmitSchemaAnswerButton.IsEnabled = DeferSchemaQuestionButton.IsEnabled = NoSchemaAnswerNeededButton.IsEnabled = true;
+        }
+    }
+
     internal async Task SubmitSchemaAnswerAsync()
     {
-        if (string.IsNullOrWhiteSpace(_pendingSchemaQuestion)) return;
+        if (_resolvingSchemaQuestion || string.IsNullOrWhiteSpace(_pendingSchemaQuestion)) return;
         var answer = SchemaAnswerText.Text?.Trim();
         if (string.IsNullOrWhiteSpace(answer))
         {
@@ -1106,6 +1156,7 @@ public partial class MainWindow : Window
         }
         _schemaClarifications.Add(new SchemaClarification(_pendingSchemaQuestion, answer));
         _pendingSchemaQuestion = null;
+        _pendingSchemaQuestionRuleIds = Array.Empty<string>();
         _lastSchemaTranslationFailureDetail = null;
         _schemaChangeDiagnosticText = null;
         SchemaQuestionPanel.IsVisible = false;
@@ -1152,6 +1203,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _deferredSchemaRuleIds.Clear();
         _buildingGameStructures = true;
         _pendingStructurePlans.Clear();
         _pendingStructureRelationships.Clear();
@@ -1247,6 +1299,7 @@ public partial class MainWindow : Window
                 continue;
             }
             var plan = _pendingStructurePlans[_pendingStructurePlanIndex];
+            if (plan.WorkingRuleIds.Any(_deferredSchemaRuleIds.Contains)) { _pendingStructurePlanIndex++; continue; }
             var translationPlan = plan;
             if (plan.Kind == SchemaStructurePlanKind.Relationship)
             {
@@ -1331,7 +1384,7 @@ public partial class MainWindow : Window
         if (_processingSchemaQueue || _buildingGameStructures) return;
         _stopSchemaQueueRequested = false;
         _processingSchemaQueue = true;
-        var items = _schemaQueueRuleIds.ToArray();
+        var items = _schemaQueueRuleIds.Where(id => !_deferredSchemaRuleIds.Contains(id)).ToArray();
         var failures = 0;
         var failureDetails = new List<string>();
         BuildSchemaButton.IsEnabled = false;
@@ -1406,6 +1459,7 @@ public partial class MainWindow : Window
                 }
                 SchemaStatusText.Text = "The model needs clarification before it can process the current queued rule.";
                 _pendingSchemaQuestion = turn.ClarifyingQuestion ?? "No clarification question was supplied.";
+                _pendingSchemaQuestionRuleIds = rules.Select(rule => rule.Id).ToArray();
                 SchemaQuestionText.Text = _pendingSchemaQuestion;
                 SchemaAnswerText.Text = string.Empty;
                 SchemaQuestionPanel.IsVisible = true;
@@ -1417,6 +1471,7 @@ public partial class MainWindow : Window
                 if (changeRequest is not null) throw new SchemaTranslationFormatException("A designer schema-change request requires a structural proposal or a clarification, not a no-change outcome.");
                 await SaveSchemaAccountingAsync(turn.Outcomes!, baseSchema);
                 _pendingSchemaQuestion = null;
+                _pendingSchemaQuestionRuleIds = Array.Empty<string>();
                 SchemaQuestionPanel.IsVisible = false;
                 SchemaText.Text = string.Join("\n\n", turn.Outcomes!.Select(outcome => $"{rules.Single(rule => rule.Id == outcome.WorkingRuleId).Name}\n{SchemaOutcomeLabel(outcome.Disposition)}: {outcome.Reason}"));
                 return SchemaQueueItemResult.Saved;
@@ -1445,6 +1500,7 @@ public partial class MainWindow : Window
             _schemaProposal = savedProposal;
             await LoadDevelopmentPlansAsync(_project.Id);
             _pendingSchemaQuestion = null;
+            _pendingSchemaQuestionRuleIds = Array.Empty<string>();
             SchemaQuestionPanel.IsVisible = false;
             AppLog.Info($"Saved schema proposal addition for project '{_project.Id}' from {rules.Count} Working Rule(s).");
             return SchemaQueueItemResult.Saved;
@@ -1850,6 +1906,7 @@ public partial class MainWindow : Window
         if (_workingRuleSet is not null) _workingRules.AddRange(_workingRuleSet.Rules);
         WorkingRuleList.ItemsSource = _workingRules.Select(rule => new WorkingRuleListItem(rule)).ToArray();
         if (_schemaProposal is null) _schemaQueueRuleIds.Clear();
+        _deferredSchemaRuleIds.Clear();
         WorkingRuleList.SelectedIndex = selected is null ? -1 : _workingRules.FindIndex(rule => rule.Id == selected);
         RefreshReconciliationView();
         if (_workingRuleSet is null)
@@ -4486,6 +4543,7 @@ public partial class MainWindow : Window
         _activeGameSchema = null;
         _projectGameData = null;
         _pendingSchemaQuestion = null;
+        _pendingSchemaQuestionRuleIds = Array.Empty<string>();
         ClearPendingStructureWork();
         _lastSchemaTranslationFailureDetail = null;
         _schemaChangeDiagnosticText = null;
@@ -4498,6 +4556,7 @@ public partial class MainWindow : Window
         WorkingRulesStatusText.Text = "No Project Rules Are Loaded.";
         WorkingRuleText.Text = "Build or load a proposal to inspect its project-level rules and exact evidence.";
         _schemaQueueRuleIds.Clear();
+        _deferredSchemaRuleIds.Clear();
         SchemaRuleGroupsPanel.Children.Clear();
         SchemaQueuePanel.Children.Clear();
         SchemaQueueText.Text = "No working rules are queued.";

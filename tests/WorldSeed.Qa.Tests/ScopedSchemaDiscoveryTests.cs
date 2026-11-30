@@ -16,6 +16,35 @@ namespace WorldSeed.Qa.Tests;
 public sealed class ScopedSchemaDiscoveryTests
 {
     [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Clarification_can_be_deferred_or_retained_as_text_without_losing_other_queue_work(bool keepAsText)
+    {
+        var question = """{"action":"askClarifyingQuestion","clarifyingQuestion":"Which options are allowed?","clarificationContext":{"workingRuleIds":["habitat-definition"],"detail":"Allowed options","reason":"Choices are not specified."}}""";
+        var next = """{"action":"recordOutcomes","outcomes":[{"workingRuleId":"habitat-rule","disposition":"retainAsText","reason":"Narrative rule.","definitionIds":[]}]}""";
+        var handler = new SequencedOllamaHandler(question, next);
+        var store = new SchemaProposalCaptureHandler();
+        using var model = new HttpClient(handler);
+        using var api = new HttpClient(store) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = CreateWindow(model, api);
+        try
+        {
+            Queue(window, "habitat-definition", "habitat-rule");
+            await (Task)typeof(MainWindow).GetMethod("ProcessSchemaQueueAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
+            Assert.True(window.FindControl<Border>("SchemaQuestionPanel")!.IsVisible);
+            await window.ResolveSchemaQuestionAsync(keepAsText);
+            Assert.Equal(2, handler.RequestBodies.Count);
+            Assert.False(window.FindControl<Border>("SchemaQuestionPanel")!.IsVisible);
+            if (keepAsText) Assert.Empty(QueueIds(window));
+            else Assert.Equal(new[] { "habitat-definition" }, QueueIds(window));
+            var latest = store.SavedProposals.Last().RuleAssessments!.Last(item => item.Outcome.WorkingRuleId == "habitat-definition");
+            Assert.Equal(keepAsText ? "retainAsText" : "needsClarification", latest.Outcome.Disposition);
+            Assert.Empty(JsonNode.Parse(store.SavedProposals.Last().SchemaJson)!["entityTypes"]!.AsArray());
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

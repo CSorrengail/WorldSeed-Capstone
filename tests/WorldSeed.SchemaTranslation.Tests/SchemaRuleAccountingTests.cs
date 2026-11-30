@@ -173,10 +173,33 @@ public sealed class SchemaRuleAccountingTests
         Assert.Contains(branches, branch => branch!["properties"]!["action"]!["enum"]![0]!.GetValue<string>() == "recordOutcomes");
     }
 
-    private sealed class Model(string content) : ILanguageModelClient
+    [Fact]
+    public async Task Technical_questions_are_retried_instead_of_sent_to_the_designer()
     {
+        var technical = """{"action":"askClarifyingQuestion","clarifyingQuestion":"What is the structure of this content type? Does it include an ID and a name?","clarificationContext":{"workingRuleIds":["r1"],"detail":"Properties","reason":"Need implementation structure."}}""";
+        var model = new Model(technical, NoChange("retainAsText"));
+        var result = await new SchemaTranslationService(model).TranslateAsync(new(Rules()));
+        Assert.Equal(SchemaTranslationAction.RecordOutcomes, result.Action);
+        Assert.Equal(2, model.Calls);
+        var repeated = new Model(technical);
+        await Assert.ThrowsAsync<SchemaTranslationFormatException>(() => new SchemaTranslationService(repeated).TranslateAsync(new(Rules())));
+        Assert.Equal(3, repeated.Calls);
+    }
+
+    [Fact]
+    public async Task Genuine_game_decision_is_still_answerable()
+    {
+        var model = new Model("""{"action":"askClarifyingQuestion","clarifyingQuestion":"Which languages can a character choose?","clarificationContext":{"workingRuleIds":["r1"],"detail":"Available language choices","reason":"The allowed choices are unspecified."}}""");
+        var result = await new SchemaTranslationService(model).TranslateAsync(new(Rules()));
+        Assert.Equal(SchemaTranslationAction.AskClarifyingQuestion, result.Action);
+        Assert.Contains("Which languages", result.ClarifyingQuestion);
+    }
+
+    private sealed class Model(params string[] contents) : ILanguageModelClient
+    {
+        public int Calls { get; private set; }
         public LlmChatRequest? Request { get; private set; }
         public Task<LlmChatResponse> CompleteAsync(LlmChatRequest request, CancellationToken cancellationToken = default)
-        { Request = request; return Task.FromResult(new LlmChatResponse(content, "fake", null)); }
+        { Request = request; return Task.FromResult(new LlmChatResponse(contents[Math.Min(Calls++, contents.Length - 1)], "fake", null)); }
     }
 }
