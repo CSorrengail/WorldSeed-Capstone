@@ -96,6 +96,7 @@ public partial class MainWindow : Window
     private bool _stopContentExpansionRequested;
     private int _contentExpansionGeneration;
     private bool _processingSchemaQueue;
+    private bool _stopSchemaQueueRequested;
     private bool _buildingGameStructures;
     private readonly List<SchemaStructurePlan> _pendingStructurePlans = [];
     private int _pendingStructurePlanIndex;
@@ -901,7 +902,14 @@ public partial class MainWindow : Window
 
     private async void BuildGameStructures_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => await BuildGameStructuresAsync();
 
-    private async void BuildQueuedStructures_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => await BuildQueuedGameStructuresAsync();
+    private async void BuildQueuedStructures_Click(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => await ProcessSchemaQueueAsync();
+
+    private void StopSchemaQueue_Click(object? sender, RoutedEventArgs e)
+    {
+        _stopSchemaQueueRequested = true;
+        SchemaStatusText.Text = "Stopping After The Current Rule Finishes And Saves. Remaining Rules Stay Queued.";
+        RefreshSchemaQueueControls();
+    }
 
     private async void ApplySchemaChange_Click(object? sender, RoutedEventArgs e)
     {
@@ -1320,28 +1328,36 @@ public partial class MainWindow : Window
             SchemaStatusText.Text = "Add one or more Working Rules to the schema work queue first.";
             return;
         }
+        if (_processingSchemaQueue || _buildingGameStructures) return;
+        _stopSchemaQueueRequested = false;
         _processingSchemaQueue = true;
+        var items = _schemaQueueRuleIds.ToArray();
+        var failures = 0;
         BuildSchemaButton.IsEnabled = false;
         try
         {
-            while (_schemaQueueRuleIds.Count > 0)
+            for (var index = 0; index < items.Length; index++)
             {
-                var ruleId = _schemaQueueRuleIds[0];
+                if (_stopSchemaQueueRequested) break;
+                var ruleId = items[index];
                 var rule = _workingRules.SingleOrDefault(candidate => candidate.Id == ruleId);
                 if (rule is null)
                 {
-                    _schemaQueueRuleIds.RemoveAt(0);
+                    _schemaQueueRuleIds.Remove(ruleId);
                     continue;
                 }
-                SchemaStatusText.Text = $"Processing {SchemaRulePicker.DisplayName(rule)} ({_schemaQueueRuleIds.Count} queued) with {model}...";
+                SchemaStatusText.Text = $"Processing {SchemaRulePicker.DisplayName(rule)} ? Item {index + 1} Of {items.Length} With {model}.";
                 SchemaText.Text = string.Empty;
                 RefreshSchemaQueueControls();
                 var result = await ProcessSchemaQueueItemAsync(rule, model);
-                if (result != SchemaQueueItemResult.Saved) return;
-                _schemaQueueRuleIds.RemoveAt(0);
-                RefreshSchemaView();
+                if (result == SchemaQueueItemResult.NeedsClarification) return;
+                if (result == SchemaQueueItemResult.Saved) _schemaQueueRuleIds.Remove(ruleId);
+                else failures++;
+                RefreshSchemaView(preserveStatus: result == SchemaQueueItemResult.Failed);
             }
-            SchemaStatusText.Text = "Finished the schema work queue. The saved proposal remains non-canonical and tied to this Working Rule Set revision.";
+            SchemaStatusText.Text = _stopSchemaQueueRequested
+                ? $"Queue Stopped Safely. {_schemaQueueRuleIds.Count} Rule(s) Remain Queued; Saved Work Was Kept."
+                : $"Queue Pass Finished. {failures} Failed Item(s) Remain Available For Retry. Saved Work Was Kept.";
         }
         finally
         {
@@ -1679,10 +1695,10 @@ public partial class MainWindow : Window
         var queued = _schemaQueueRuleIds.Count;
         SchemaQueueText.Text = queued == 0
             ? "No working rules are queued."
-            : $"{queued} Rule(s) Queued. Build Structures From Queue Groups Them; Process Individually Handles Them One At A Time.";
+            : $"{queued} Rule(s) Queued. Each Runs Individually, In Order; No Additional Rules Are Discovered.";
         var readyForStructureBuild = _project is not null && _workingRuleSet is { Rules.Count: > 0 };
         BuildGameStructuresButton.IsEnabled = readyForStructureBuild && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
-        BuildQueuedStructuresButton.IsEnabled = queued > 0 && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
+        StopSchemaQueueButton.IsEnabled = _processingSchemaQueue && !_stopSchemaQueueRequested;
         BuildSchemaButton.IsEnabled = queued > 0 && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
         ClearSchemaQueueButton.IsEnabled = queued > 0 && !_processingSchemaQueue && !_buildingGameStructures && string.IsNullOrWhiteSpace(_pendingSchemaQuestion);
     }
@@ -4478,7 +4494,7 @@ public partial class MainWindow : Window
         SchemaQueuePanel.Children.Clear();
         SchemaQueueText.Text = "No working rules are queued.";
         BuildSchemaButton.IsEnabled = false;
-        BuildQueuedStructuresButton.IsEnabled = false;
+        StopSchemaQueueButton.IsEnabled = false;
         ClearSchemaQueueButton.IsEnabled = false;
         SchemaStatusText.Text = "Load a Working Rule Set, then select related rules to build a schema proposal.";
         SchemaText.Text = "No schema proposal is loaded.";

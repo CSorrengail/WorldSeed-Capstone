@@ -10,8 +10,8 @@ public sealed record RuleDraftProgress(int CompletedPassages, int TotalPassages)
 
 public sealed partial class RuleDraftingService
 {
-    public const int MaximumIntakePassages = 6;
-    public const int MaximumIntakeCharacters = 2400;
+    public const int MaximumIntakePassages = 12;
+    public const int MaximumIntakeCharacters = 4800;
     public const int MaximumIntakeOutputTokens = 3200;
     private sealed record IntakePart(SourcePassage Original, SourcePassage Fragment);
 
@@ -31,9 +31,10 @@ public sealed partial class RuleDraftingService
             .Select(index => new IntakePart(original, new SourcePassage(original.Id + $":segment{index + 1}", original.SourceNoteId,
                 original.Text.Substring(index * 1200, Math.Min(1200, original.Text.Length - index * 1200)))))).ToArray();
         var batches = new List<IntakePart[]>(); var pending = new List<IntakePart>(); var characters = 0;
+        var sections = SourceIntakeSections.Locate(sources[primaryId], originals);
         foreach (var part in parts)
         {
-            if (pending.Count > 0 && (pending.Count >= MaximumIntakePassages || characters + part.Fragment.Text.Length > MaximumIntakeCharacters))
+            if (pending.Count > 0 && (sections[part.Original.Id].Block != sections[pending[0].Original.Id].Block || pending.Count >= MaximumIntakePassages || characters + part.Fragment.Text.Length > MaximumIntakeCharacters))
             { batches.Add(pending.ToArray()); pending.Clear(); characters = 0; }
             pending.Add(part); characters += part.Fragment.Text.Length;
         }
@@ -94,7 +95,8 @@ public sealed partial class RuleDraftingService
             var messages = new List<LlmMessage>
             {
                 new(LlmMessageRole.System, SystemPrompt),
-                new(LlmMessageRole.System, "This is bounded source extraction, not an interview about the task. Extract ALL stated facts in the target passages. Context passages only resolve headings/pronouns; do not draft unrelated context-only rules. Designer answers override uncertainty when explicit; cite their anchors when used. Use ONLY the compact note and passage IDs shown. Every target passage must be cited by a rule or listed in passageNotes as metadata or unresolved with a short reason. Metadata-only batches may return an empty rules array. Do not discard facts to fit the response. Ask only concrete questions about undefined game mechanics, never what to do with this text or which aspect to focus on."),
+                new(LlmMessageRole.System, "This is bounded source extraction, not an interview about the task. Extract ALL stated facts in the target passages. Combine related statements into complete mechanics, keeping their conditions, exceptions and limits together with all supporting passage IDs. Citation boundaries are not rule boundaries. Keep genuinely distinct mechanics separate; never summarize away details. Preserve list and table relationships from the section context. Context passages only resolve headings/pronouns; do not draft unrelated context-only rules. Designer answers override uncertainty when explicit; cite their anchors when used. Use ONLY the compact note and passage IDs shown. Every target passage must be cited by a rule or listed in passageNotes as metadata or unresolved with a short reason. Metadata-only batches may return an empty rules array. Do not discard facts to fit the response. Ask only concrete questions about undefined game mechanics, never what to do with this text or which aspect to focus on."),
+                new(LlmMessageRole.System, "Section Heading (Context Only): " + sections[batch[0].Original.Id].Heading),
                 new(LlmMessageRole.System, "Target passages:\n" + Format(batch.Select(part => part.Fragment))),
                 new(LlmMessageRole.System, "Read-only neighboring context:\n" + Format(context)),
                 new(LlmMessageRole.System, "Saved designer answers:\n" + Format(answers))

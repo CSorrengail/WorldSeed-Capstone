@@ -16,6 +16,34 @@ namespace WorldSeed.Qa.Tests;
 public sealed class ScopedSchemaDiscoveryTests
 {
     [AvaloniaFact]
+    public async Task Queue_stop_saves_current_item_leaves_rest_and_resume_uses_individual_requests()
+    {
+        string Outcome(string id) => JsonSerializer.Serialize(new { action = "recordOutcomes", outcomes = new[] { new { workingRuleId = id, disposition = "retainAsText", reason = "Preserved as text.", definitionIds = Array.Empty<string>() } } });
+        var handler = new SequencedOllamaHandler(Outcome("habitat-definition"), Outcome("habitat-rule"));
+        var store = new SchemaProposalCaptureHandler();
+        using var model = new HttpClient(handler);
+        using var api = new HttpClient(store) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = CreateWindow(model, api);
+        try
+        {
+            handler.OnRequest = count => { if (count == 1) typeof(MainWindow).GetMethod("StopSchemaQueue_Click", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [null, new Avalonia.Interactivity.RoutedEventArgs()]); };
+            Queue(window, "habitat-definition", "habitat-rule");
+            async Task Run() => await (Task)typeof(MainWindow).GetMethod("ProcessSchemaQueueAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
+            await Run();
+            Assert.Single(handler.RequestBodies);
+            Assert.Single(store.SavedProposals);
+            Assert.Equal(new[] { "habitat-rule" }, QueueIds(window));
+            Assert.Contains("Stopped Safely", window.FindControl<TextBlock>("SchemaStatusText")!.Text);
+            await Run();
+            Assert.Equal(2, handler.RequestBodies.Count);
+            Assert.Equal(2, store.SavedProposals.Count);
+            Assert.Empty(QueueIds(window));
+            Assert.DoesNotContain("unrelated-combat", string.Join(" ", handler.RequestBodies));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task Queued_structure_discovery_uses_only_selected_rules_and_does_not_activate()
     {
         var modelHandler = new SequencedOllamaHandler(
