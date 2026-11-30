@@ -15,6 +15,44 @@ namespace WorldSeed.Qa.Tests;
 
 public sealed class ScopedSchemaDiscoveryTests
 {
+    [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Whole_project_discovery_excludes_completed_rules_regardless_of_checkbox_and_skips_empty_scope(bool hide, bool allComplete)
+    {
+        var handler = new SequencedOllamaHandler("""{"plans":[]}""");
+        using var model = new HttpClient(handler);
+        using var api = new HttpClient(new SchemaProposalCaptureHandler()) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = CreateWindow(model, api);
+        try
+        {
+            var rules = (WorkingRuleSet)typeof(MainWindow).GetField("_workingRuleSet", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+            var now = DateTimeOffset.UtcNow;
+            var schema = JsonNode.Parse("""{"id":"schema","name":"Game","version":"0.1","entityTypes":[]}""")!.AsObject();
+            var completed = rules.Rules.Where(rule => allComplete || rule.Id == "habitat-definition");
+            var saved = new ProjectSchemaProposal("proposal", rules.ProjectId, "0.1", "Saved", schema.ToJsonString(), [], rules.Id, rules.Revision, [], now, now,
+                RuleAssessments: completed.Select(rule => SchemaRuleAccounting.Bind(new(rule.Id, "retainAsText", "No Structure Needed.", []), rules, schema, now)).ToArray());
+            SetField(window, "_schemaProposal", saved);
+            window.FindControl<CheckBox>("HideCompletedSchemaRulesCheck")!.IsChecked = hide;
+            Invoke(window, "RefreshSchemaView");
+            await (Task)typeof(MainWindow).GetMethod("BuildGameStructuresAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
+            if (allComplete)
+            {
+                Assert.Empty(handler.RequestBodies);
+                Assert.Contains("No Unfinished", window.FindControl<TextBlock>("SchemaStatusText")!.Text);
+            }
+            else
+            {
+                var body = Assert.Single(handler.RequestBodies);
+                Assert.DoesNotContain("habitat-definition", body);
+                Assert.Contains("habitat-rule", body);
+                Assert.Contains("unrelated-combat", body);
+            }
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public async Task Queue_stop_saves_current_item_leaves_rest_and_resume_uses_individual_requests()
     {

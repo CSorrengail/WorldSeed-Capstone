@@ -1121,7 +1121,7 @@ public partial class MainWindow : Window
         else await ProcessSchemaQueueAsync();
     }
 
-    private Task BuildGameStructuresAsync() => DiscoverGameStructuresAsync(_workingRules.ToArray(), usesQueue: false);
+    private Task BuildGameStructuresAsync() => DiscoverGameStructuresAsync(_workingRules.Where(rule => !IsSchemaProcessed(rule)).ToArray(), usesQueue: false);
 
     internal Task BuildQueuedGameStructuresAsync()
     {
@@ -1148,7 +1148,7 @@ public partial class MainWindow : Window
         }
         if (scope.Count == 0)
         {
-            SchemaStatusText.Text = usesQueue ? "Add Working Rules To The Queue Before Building Scoped Structures." : "The Working Rule Set Has No Rules To Discover.";
+            SchemaStatusText.Text = usesQueue ? "Add Working Rules To The Queue Before Building Scoped Structures." : "No Unfinished Working Rules To Discover. No Model Requests Were Made.";
             return;
         }
 
