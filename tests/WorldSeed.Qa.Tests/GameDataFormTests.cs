@@ -76,6 +76,12 @@ public class GameDataFormTests
             Assert.Equal("place", JsonNode.Parse(editor.Text!)!["entityTypeId"]!.GetValue<string>());
             var form = window.FindControl<StackPanel>("GameDataFieldsPanel")!.Children.OfType<StackPanel>().Single();
             Row(form, "name").Children.OfType<TextBox>().Single().Text = "Saved Haven";
+            var validJson = editor.Text;
+            editor.Text = "{";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            editor.Text = validJson;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Single(window.FindControl<StackPanel>("GameDataFieldsPanel")!.Children.OfType<StackPanel>());
             await window.SaveGameDataAsync();
             Assert.NotNull(handler.Saved);
             var stored = JsonNode.Parse(handler.Saved!.DataJson)!;

@@ -4400,6 +4400,7 @@ public partial class MainWindow : Window
     private void GameDataEntityEditor_TextChanged(object? sender, TextChangedEventArgs e)
     {
         if (_updatingGameDataForm || GameDataFieldsPanel is null || GameDataEntityEditor.Text == _gameDataFormSnapshotJson) return;
+        _gameDataFormSnapshotJson = null;
         GameDataFieldsPanel.Children.Clear();
         if (_activeGameSchema is null) return;
         try
