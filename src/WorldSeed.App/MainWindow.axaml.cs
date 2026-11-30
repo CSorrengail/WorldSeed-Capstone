@@ -1333,6 +1333,7 @@ public partial class MainWindow : Window
         _processingSchemaQueue = true;
         var items = _schemaQueueRuleIds.ToArray();
         var failures = 0;
+        var failureDetails = new List<string>();
         BuildSchemaButton.IsEnabled = false;
         try
         {
@@ -1349,12 +1350,19 @@ public partial class MainWindow : Window
                 SchemaStatusText.Text = $"Processing {SchemaRulePicker.DisplayName(rule)} ? Item {index + 1} Of {items.Length} With {model}.";
                 SchemaText.Text = string.Empty;
                 RefreshSchemaQueueControls();
-                var result = await ProcessSchemaQueueItemAsync(rule, model);
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                var elapsedTimer = new Avalonia.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                elapsedTimer.Tick += (_, _) => { if (!_stopSchemaQueueRequested) SchemaStatusText.Text = $"Processing {SchemaRulePicker.DisplayName(rule)} — Item {index + 1} Of {items.Length} — {started.Elapsed.TotalSeconds:F0}s Elapsed."; };
+                elapsedTimer.Start();
+                SchemaQueueItemResult result;
+                try { result = await ProcessSchemaQueueItemAsync(rule, model); }
+                finally { elapsedTimer.Stop(); }
                 if (result == SchemaQueueItemResult.NeedsClarification) return;
                 if (result == SchemaQueueItemResult.Saved) _schemaQueueRuleIds.Remove(ruleId);
-                else failures++;
+                else { failures++; failureDetails.Add(rule.Name + ": " + _lastSchemaTranslationFailureDetail); }
                 RefreshSchemaView(preserveStatus: result == SchemaQueueItemResult.Failed);
             }
+            if (failureDetails.Count > 0) SchemaText.Text = "Failed Queue Items\n\n" + string.Join("\n\n", failureDetails);
             SchemaStatusText.Text = _stopSchemaQueueRequested
                 ? $"Queue Stopped Safely. {_schemaQueueRuleIds.Count} Rule(s) Remain Queued; Saved Work Was Kept."
                 : $"Queue Pass Finished. {failures} Failed Item(s) Remain Available For Retry. Saved Work Was Kept.";
