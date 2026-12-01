@@ -7,6 +7,17 @@ namespace WorldSeed.RuleDrafting.Tests;
 
 public class BoundedSourceIntakeTests
 {
+    [Fact]
+    public async Task Related_paragraphs_under_one_heading_share_a_request_and_keep_all_evidence()
+    {
+        const string source = "# Travel\n\nWalking costs one point.\n\nDifficult terrain costs two points.\n\nFlying ignores terrain cost.";
+        var model = new ExtractionModel();
+        var result = await new RuleDraftingService(model).AdvanceAsync(Conversation(source));
+        Assert.Single(model.Requests);
+        var catalog = SourcePassageCatalog.Create(new Dictionary<string, string> { [SourceId] = source });
+        Assert.All(catalog, passage => Assert.Contains(result.Draft!.Rules.SelectMany(rule => rule.SourceSupport), support => support.PassageId == passage.Id && support.Excerpt == passage.Text));
+    }
+
     private const string SourceId = "source-1b3b69e75dc64dfd9a7d077080083603";
 
     [Fact]
@@ -64,7 +75,7 @@ public class BoundedSourceIntakeTests
     [Fact]
     public async Task Metadata_only_batches_are_accounted_for_without_inventing_rules()
     {
-        var source = string.Join(" ", Enumerable.Repeat("This chapter contains examples.", 6)) + "\n\nEvery character gains one point.";
+        var source = string.Join(" ", Enumerable.Repeat("This chapter contains examples.", 6)) + "\n\n# Gameplay\n\nEvery character gains one point.";
         var model = new ExtractionModel((request, _) => Targets(request).All(target => target.Text.StartsWith("This chapter"))
             ? Response([], new JsonArray(Targets(request).Select(target => (JsonNode)new JsonObject
             { ["passageId"] = target.Id, ["disposition"] = "metadata", ["reason"] = "Chapter navigation." }).ToArray())) : null);
@@ -147,7 +158,7 @@ public class BoundedSourceIntakeTests
 
     private static List<(string Id, string Note, string Text)> Targets(LlmChatRequest request) => Regex.Matches(
         request.Messages.Single(message => message.Content.StartsWith("Target passages:\n")).Content,
-        @"\[(p\d+) \| (n\d+)\] ([^\n]+)").Select(match => (match.Groups[1].Value, match.Groups[2].Value, match.Groups[3].Value)).ToList();
+        @"\[(p\d+) \| (n\d+)\] ([\s\S]*?)(?=\r?\n\[p\d+ \| n\d+\]|\z)").Select(match => (match.Groups[1].Value, match.Groups[2].Value, match.Groups[3].Value)).ToList();
 
     private static string Response(JsonArray rules, JsonArray? notes = null) => new JsonObject
     {

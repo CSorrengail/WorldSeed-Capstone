@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using WorldSeed.DesignSessions;
 using WorldSeed.LlmIntegration;
 using WorldSeed.RuleDrafting;
@@ -72,18 +73,35 @@ public class WorkingRuleSetFormalizationServiceTests
     [Fact]
     public async Task Uses_small_independently_validated_batches_for_larger_projects()
     {
-        var model = new SequencedModel([ResponseFor("d001", "d002", "d003", "d004"), ResponseFor("d005")]);
+        var model = new SequencedModel([ResponseFor("d001", "d002", "d003", "d004", "d005", "d006", "d007", "d008"), ResponseFor("d009")]);
 
-        var result = await new WorkingRuleSetFormalizationService(model).CreateProposalAsync(CreateProjectWithCompletedDrafts(5));
+        var result = await new WorkingRuleSetFormalizationService(model).CreateProposalAsync(CreateProjectWithCompletedDrafts(9));
 
         Assert.Equal(2, result.BatchCount);
-        Assert.Equal(5, result.RuleSet.Rules.Count);
+        Assert.Equal(9, result.RuleSet.Rules.Count);
         Assert.Equal(2, model.Requests.Count);
-        Assert.All(model.Requests, request => Assert.Equal(1800, request.MaxOutputTokens));
-        Assert.Contains("[d004]", model.Requests[0].Messages[1].Content);
-        Assert.DoesNotContain("[d005]", model.Requests[0].Messages[1].Content);
+        Assert.All(model.Requests, request => Assert.Equal(WorkingRuleSetFormalizationService.MaxBatchOutputTokens, request.MaxOutputTokens));
+        Assert.Contains("[d008]", model.Requests[0].Messages[1].Content);
+        Assert.DoesNotContain("[d009]", model.Requests[0].Messages[1].Content);
         Assert.Contains(result.RuleSet.Rules, rule => rule.Id == "b001-rule-d001");
-        Assert.Contains(result.RuleSet.Rules, rule => rule.Id == "b002-rule-d005");
+        Assert.Contains(result.RuleSet.Rules, rule => rule.Id == "b002-rule-d009");
+    }
+
+    [Fact]
+    public async Task Combined_rule_retains_every_draft_reference_and_literal_evidence()
+    {
+        var ids = Enumerable.Range(1, 8).Select(index => $"d{index:D3}").ToArray();
+        var response = JsonNode.Parse(ResponseFor(ids))!.AsObject();
+        var rule = response["rules"]![0]!.DeepClone();
+        rule["sourceDraftIds"] = new JsonArray(ids.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
+        rule["authoritativeText"] = string.Join(" ", Enumerable.Range(1, 8).Select(index => $"Source rule {index}."));
+        response["rules"] = new JsonArray(rule);
+        var model = new CapturingModel(response.ToJsonString());
+        var result = await new WorkingRuleSetFormalizationService(model).CreateProposalAsync(CreateProjectWithCompletedDrafts(8));
+        var combined = Assert.Single(result.RuleSet.Rules);
+        Assert.Equal(8, combined.SourceDraftRules.Count);
+        Assert.Equal(8, combined.Evidence.Count);
+        Assert.All(combined.Evidence, evidence => Assert.StartsWith("Source rule ", evidence.Excerpt));
     }
 
     [Fact]

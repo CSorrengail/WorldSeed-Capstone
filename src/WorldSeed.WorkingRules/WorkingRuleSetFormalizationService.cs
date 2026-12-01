@@ -9,8 +9,9 @@ namespace WorldSeed.WorkingRules;
 /// </summary>
 public sealed class WorkingRuleSetFormalizationService
 {
-    private const int MaxCitationsPerBatch = 4;
-    private const int MaxBatchOutputTokens = 1800;
+    public const int MaxCitationsPerBatch = 8;
+    public const int MaximumBatchCharacters = 6000;
+    public const int MaxBatchOutputTokens = 2400;
     private const string SystemPrompt = """
         You formalize a small, bounded batch of completed TTRPG source-draft rules into traceable working rules.
         Preserve the designer's intent. Never invent mechanics, exceptions, values, entities, or facts that are not present in the supplied source-draft rules. Do not infer relationships with rules outside this batch. If material is unclear, record it as an open question or exclusion rather than filling the gap.
@@ -60,7 +61,8 @@ public sealed class WorkingRuleSetFormalizationService
         var parsedBatches = checkpoint.Batches.Select(batch => batch.RuleSet).ToList();
         var rawResponses = new List<string>();
         rawResponses.AddRange(checkpoint.Batches.Select(batch => batch.RawResponse));
-        var tracker = new PreparationProgress(progress, citations.Count);
+        var citationBatches = BatchCitations(citations).ToArray();
+        var tracker = new PreparationProgress(progress, citations.Count, citationBatches.Length);
         var prepared = parsedBatches.SelectMany(batch => batch.Rules).SelectMany(rule => rule.SourceDraftRules).ToHashSet();
         if (prepared.Count > 0) { tracker.Complete(prepared); tracker.Report("Resuming Saved Checkpoint"); }
         async Task SaveBatchAsync(WorkingRuleSet batch, string raw)
@@ -73,7 +75,7 @@ public sealed class WorkingRuleSetFormalizationService
             prepared.UnionWith(references); tracker.Complete(references);
             if (_preparations is not null) tracker.Report("Checkpoint Saved");
         }
-        foreach (var batch in citations.Chunk(MaxCitationsPerBatch))
+        foreach (var batch in citationBatches)
         {
             tracker.BatchNumber++;
             var remaining = batch.Where(citation => !prepared.Contains(citation.Draft.Reference)).ToArray();
@@ -154,7 +156,7 @@ public sealed class WorkingRuleSetFormalizationService
         EnsureBatchCoverage(ruleSet, citations);
     }
 
-    private sealed class PreparationProgress(IProgress<WorkingRuleSetProgress>? sink, int total)
+    private sealed class PreparationProgress(IProgress<WorkingRuleSetProgress>? sink, int total, int batchCount)
     {
         private readonly HashSet<DraftRuleReference> _prepared = [];
         private int _requests;
@@ -170,7 +172,7 @@ public sealed class WorkingRuleSetFormalizationService
             Report("Batch Results Validated");
         }
         public void Report(string activity, int count = 0) => sink?.Report(new(_prepared.Count, total,
-            BatchNumber, (total + MaxCitationsPerBatch - 1) / MaxCitationsPerBatch, _requests, count, activity));
+            BatchNumber, batchCount, _requests, count, activity));
     }
 
     private static WorkingRuleSet CombineBatches(DesignProject project, WorkingRuleSet? currentRuleSet, IReadOnlyList<WorkingRuleSet> batches, DateTimeOffset timestamp, bool addMissingOnly)
@@ -233,6 +235,19 @@ public sealed class WorkingRuleSetFormalizationService
         if (missing.Length > 0) throw new WorkingRuleSetFormatException($"The model did not preserve source-draft citation(s) {string.Join(", ", missing)} in this working-rule batch.");
     }
     private static IReadOnlyList<string> DistinctNonBlank(IEnumerable<string> values) => values.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.Ordinal).ToArray();
+    private static IEnumerable<DraftCitation[]> BatchCitations(IReadOnlyList<DraftCitation> citations)
+    {
+        var pending = new List<DraftCitation>(); var characters = 0;
+        foreach (var citation in citations)
+        {
+            var size = citation.Draft.Rule.Text.Length + citation.Draft.Rule.Name.Length + 120;
+            if (pending.Count > 0 && (pending.Count == MaxCitationsPerBatch || characters + size > MaximumBatchCharacters))
+            { yield return pending.ToArray(); pending.Clear(); characters = 0; }
+            pending.Add(citation); characters += size;
+        }
+        if (pending.Count > 0) yield return pending.ToArray();
+    }
+
     private static string FormatSourceDrafts(IEnumerable<DraftCitation> citations) => string.Join("\n\n", citations.Select(citation =>
         $"[{citation.Id}]\nName: {citation.Draft.Rule.Name}\nKind: {citation.Draft.Rule.Kind}\nText: {citation.Draft.Rule.Text}"));
 }

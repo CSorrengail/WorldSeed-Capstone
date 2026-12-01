@@ -13,6 +13,7 @@ public class SourceIntakeSectionsTests
         var sections = SourceIntakeSections.Locate(text, passages);
         Assert.Equal(sections[passages[0].Id].Block, sections[passages[1].Id].Block);
         Assert.Equal("# Travel", sections[passages[1].Id].Heading);
+        Assert.NotEqual(sections[passages[0].Id].Block, sections[passages[^1].Id].Block);
         Assert.Equal(original, passages.Select(passage => passage.Id));
     }
 }
