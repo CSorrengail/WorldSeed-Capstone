@@ -24,7 +24,8 @@ The draft prompt includes an explicit minimal JSON example. This is intentional:
 
 `gemma3:12b` is the current recommended local test model. It fits the available GPU and passed the initial controlled benchmark and reliability suite. Smaller models remain useful for failure-path testing; the installed 35B model is too slow on the current hardware for interactive work.
 
-The completed initial results are recorded in [local Ollama end-to-end results](local-ollama-end-to-end-results.md).
+Machine-specific run results are kept locally in the ignored
+`local-ollama-end-to-end-results.md`; they are not required to run these checks.
 
 ## Reliability suite
 

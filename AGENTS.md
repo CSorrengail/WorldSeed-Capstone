@@ -77,6 +77,10 @@ missing required resource or permission, execution limit, or completion of all
 authorized tasks.
 
 Maintain [docs/project-status.md](docs/project-status.md) after verified work.
+This owner-specific status record and manual testing notes are local, ignored
+files. Preserve existing local copies. In a fresh checkout, initialize a local
+status record from the tracked requirements, decisions and Git evidence rather
+than assuming missing personal notes are authoritative project decisions.
 It is the concise persistent record of the current task, latest verified revision
 and QA evidence, outstanding defects, advisor findings and unresolved decisions,
 remaining authorized tasks, and next owner action. Do not duplicate detailed QA
@@ -90,6 +94,12 @@ Keep functional implementation and defect-fix commits separate from that batched
 documentation commit.
 
 ## Owner Intervention Notifications
+
+Owner-specific hooks, audio/watchdog scripts and their operations guide are
+optional local files excluded from Git. Preserve installed local copies and use
+them when available. A fresh checkout must not assume these files exist or run
+missing scripts. Report notification availability before enabling unattended
+work; do not claim an alarm was delivered when no local mechanism is installed.
 
 Use the project-scoped notification system documented in
 [`docs/operations/owner-notifications.md`](docs/operations/owner-notifications.md).

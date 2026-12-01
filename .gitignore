@@ -27,3 +27,19 @@ TestResults/
 
 # Local owner-notification receipts, watchdog state, and temporary hook data.
 .worldseed-notifications/
+
+# Private owner workspace. Local copies remain available to development agents.
+private/
+.local/
+docs/project-status.md
+qa/MANUAL_MVP_SMOKE.md
+docs/testing/local-ollama-end-to-end-results.md
+
+# Optional owner-specific Codex notifications (not needed to build/run WorldSeed).
+.codex/hooks.json
+.codex/hooks/
+scripts/Notify-Owner.ps1
+scripts/Set-WorldSeedWatchdogState.ps1
+scripts/Start-WorldSeedWatchdog.ps1
+scripts/Stop-WorldSeedWatchdog.ps1
+docs/operations/owner-notifications.md
