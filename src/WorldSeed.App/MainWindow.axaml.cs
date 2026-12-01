@@ -2061,6 +2061,7 @@ public partial class MainWindow : Window
         ProjectInventoryList.ItemsSource = items;
         ProjectInventoryList.SelectedIndex = selectedId is null ? (items.Length == 0 ? -1 : 0) : Array.FindIndex(items, item => item.Inventory.Id == selectedId);
         CreateProjectInventoryButton.IsEnabled = _project is not null;
+        RefreshDevelopmentPlanReadiness();
         if (items.Length == 0)
         {
             ProjectInventoryStatusText.Text = _project is null ? "Load A Project To Build An Inventory." : "No Inventory Has Been Built For This Project.";
@@ -2258,6 +2259,7 @@ public partial class MainWindow : Window
 
     internal async Task<bool> GenerateDevelopmentPlanAsync()
     {
+        if (_generatingDevelopmentPlan) return false;
         if (_project is null || ModelSelector.SelectedItem is not string model)
         {
             DevelopmentPlanStatusText.Text = "Load A Project And Select A Local Model On The Sources Tab.";
@@ -2277,7 +2279,8 @@ public partial class MainWindow : Window
         if (planRevision?.Note is { Length: > 0 } planNote) guidanceParts.Add("Whole-plan guidance: " + planNote);
         guidanceParts.AddRange(itemRevisions.Select(item => $"Recommendation {item.RecommendationId}: {item.Note}"));
 
-        GenerateDevelopmentPlanButton.IsEnabled = false;
+        _generatingDevelopmentPlan = true;
+        RefreshDevelopmentPlanReadiness();
         DevelopmentPlanStatusText.Text = $"Generating A Bounded Plan From Inventory Revision {inventory.Revision} With {model}...";
         var capture = new CapturingClient(new OllamaChatClient(_http, OllamaDefaults.CreateProfile("local", "Local", model)));
         try
@@ -2305,11 +2308,12 @@ public partial class MainWindow : Window
             DevelopmentPlanDetailText.Text = $"{ex.GetType().Name}: {ex.Message}\n\nDiagnostic Log: {AppLog.CurrentPath}";
             return false;
         }
-        finally { GenerateDevelopmentPlanButton.IsEnabled = _project is not null && _projectInventories.Count > 0; }
+        finally { _generatingDevelopmentPlan = false; RefreshDevelopmentPlanReadiness(); }
     }
 
     private void StartNewDevelopmentPlan_Click(object? sender, RoutedEventArgs e)
     {
+        RefreshDevelopmentPlanReadiness();
         DevelopmentPlanList.SelectedIndex = -1;
         DevelopmentPlanGuidanceText.Text = string.Empty;
         RefreshDevelopmentPlanDetails();
@@ -2513,13 +2517,24 @@ public partial class MainWindow : Window
         catch (Exception ex) { AppLog.Error("Save recommendation decision", ex); DevelopmentPlanStatusText.Text = ex.Message; return false; }
     }
 
+    private bool _generatingDevelopmentPlan;
+
+    private void RefreshDevelopmentPlanReadiness()
+    {
+        GenerateDevelopmentPlanButton.IsEnabled = !_generatingDevelopmentPlan && _project is not null && _projectInventories.Count > 0;
+        ToolTip.SetTip(GenerateDevelopmentPlanButton, _generatingDevelopmentPlan ? "A Plan Is Already Being Generated."
+            : _project is null ? "Select A Project First."
+            : _projectInventories.Count == 0 ? "Build A Project Inventory First."
+            : "Generate From The Selected Inventory. Empty Content Types Do Not Block Planning.");
+    }
+
     private void RefreshDevelopmentPlanView(string? selectedId = null)
     {
         selectedId ??= SelectedDevelopmentPlan?.Id;
         var items = _developmentPlans.OrderByDescending(item => item.CreatedAt).Select(item => new DevelopmentPlanListItem(item)).ToArray();
         DevelopmentPlanList.ItemsSource = items;
         DevelopmentPlanList.SelectedIndex = selectedId is null ? -1 : Array.FindIndex(items, item => item.Plan.Id == selectedId);
-        GenerateDevelopmentPlanButton.IsEnabled = _project is not null && _projectInventories.Count > 0;
+        RefreshDevelopmentPlanReadiness();
         RefreshDevelopmentPlanDetails();
     }
 

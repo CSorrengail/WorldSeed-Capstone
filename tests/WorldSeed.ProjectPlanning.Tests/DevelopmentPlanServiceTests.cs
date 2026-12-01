@@ -11,6 +11,41 @@ namespace WorldSeed.ProjectPlanning.Tests;
 
 public sealed class DevelopmentPlanServiceTests
 {
+    private const string QuestionPlan = """{"summary":"Resolve the question.","overallTradeoffs":[],"recommendations":[{"id":"question","title":"Resolve Question","category":"ResolveSourceOrRule","priority":"Now","goal":"Resolve timing.","rationale":"Unresolved timing.","expectedOutcome":"Reviewed timing.","evidenceObservationIds":["observation-question"],"dependsOnRecommendationIds":[],"tradeoffs":[],"alternativeApproach":null,"differenceOfOpinion":null,"designerDecisionNeeded":null}]}""";
+
+    [Fact]
+    public async Task Entire_large_inventory_and_revision_are_projected_with_honest_counts()
+    {
+        var inventory = Inventory();
+        var types = Enumerable.Range(0, 160).Select(index => new InventoryContentTypeCoverage("type-" + index, new string('N', 1000), 3, 1, 0, 0, 0, 0, false)).ToArray();
+        inventory = inventory with { Schema = inventory.Schema with { ContentTypes = types }, Observations = inventory.Observations.Concat(types.Select(type => new InventoryObservation("empty-" + type.Id, InventoryObservationKind.EmptyContentType, type.Id, "This content type has no entries.", []))).Concat(types.Select(type => new InventoryObservation("evaluation-" + type.Id, InventoryObservationKind.MissingEvaluationCoverage, type.Id, "No evaluation profile.", []))).Append(new InventoryObservation("foundation", InventoryObservationKind.MissingFoundation, "game", "Review required foundations.", [])).ToArray(), Sources = inventory.Sources with { UnreferencedSourceIds = Enumerable.Range(0, 1000).Select(index => "source-" + index).ToArray() } };
+        var original = System.Text.Json.JsonSerializer.Serialize(inventory);
+        var prior = DevelopmentPlanService.Create(Inventory(), "Previous", [], [Recommendation()], "Direction", Now);
+        prior = prior with { Summary = new string('S', 12000), Recommendations = prior.Recommendations.Select(item => item with { Goal = new string('G', 12000) }).ToArray() };
+        var model = new CapturingModel(QuestionPlan);
+        await new DevelopmentPlanGenerationService(model).CreateAsync(inventory, "Resolve reactions.", prior, "Keep the revision focused.", cancellationToken: TestContext.Current.CancellationToken);
+        var raw = model.LastRequest!.Messages[1].Content;
+        Assert.InRange(raw.Length, 1, DevelopmentPlanGenerationService.MaximumInputCharacters);
+        var input = JsonNode.Parse(raw)!;
+        var schema = input["inventory"]!["schema"]!;
+        Assert.Equal(160, schema["contentTypeCount"]!.GetValue<int>());
+        Assert.Equal(160, schema["emptyContentTypeCount"]!.GetValue<int>());
+        Assert.Equal(160 - schema["contentTypes"]!.AsArray().Count, schema["omittedContentTypeCount"]!.GetValue<int>());
+        Assert.True(input["priorPlan"]!["summaryTruncated"]!.GetValue<bool>());
+        Assert.Equal("Resolve reactions.", input["designerDirection"]!.GetValue<string>());
+        Assert.Equal(original, System.Text.Json.JsonSerializer.Serialize(inventory));
+        Assert.Equal(12000, prior.Summary.Length);
+    }
+
+    [Fact]
+    public async Task Oversized_user_guidance_is_distinguished_from_inventory_size_before_model_call()
+    {
+        var model = new CapturingModel(QuestionPlan);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => new DevelopmentPlanGenerationService(model).CreateAsync(Inventory(), new string('x', DevelopmentPlanGenerationService.MaximumDesignerGuidanceCharacters + 1), cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Contains("Designer Direction And Revision Guidance", error.Message);
+        Assert.Null(model.LastRequest);
+    }
+
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-11-13T20:00:00Z");
 
     [Fact]

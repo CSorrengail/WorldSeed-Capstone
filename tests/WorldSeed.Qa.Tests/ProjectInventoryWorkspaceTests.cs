@@ -24,6 +24,9 @@ public sealed class ProjectInventoryWorkspaceTests
             SetField(window, "_project", project);
 
             Assert.True(await window.CreateProjectInventoryAsync());
+            Assert.True(window.FindControl<Button>("GenerateDevelopmentPlanButton")!.IsEnabled);
+            typeof(MainWindow).GetMethod("StartNewDevelopmentPlan_Click", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [null, new Avalonia.Interactivity.RoutedEventArgs()]);
+            Assert.True(window.FindControl<Button>("GenerateDevelopmentPlanButton")!.IsEnabled);
 
             Assert.Equal(1, handler.CreateRequests);
             Assert.Contains("Inventory Revision 1 Saved", window.FindControl<TextBlock>("ProjectInventoryStatusText")!.Text);

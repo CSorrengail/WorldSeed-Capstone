@@ -13,10 +13,11 @@ public sealed class DevelopmentPlanGenerationService(ILanguageModelClient client
     private const int MaxCorrectiveRetries = 2;
     public const int MaximumContextObservations = 60;
     public const int MaximumInputCharacters = 8000;
+    public const int MaximumDesignerGuidanceCharacters = 4000;
     private const string SystemPrompt = """
         You are a TTRPG project planning assistant. Produce a development plan from the supplied immutable WorldSeed inventory. Return JSON only and follow the supplied response schema.
         The inventory describes facts; it does not authorize you to invent canonical rules or content. Recommend between one and ten bounded next steps. Every recommendation must cite one or more supplied observation ids. Do not cite ids that were not supplied.
-        The observations may be a bounded view of a larger saved inventory. Respect omittedObservationCount; do not claim omitted observations do not exist. Each shown observation lists allowedRecommendationCategories. Cite it only in one of those categories.
+        The observations may be a bounded view of a larger saved inventory. Respect omittedObservationCount, omittedContentTypeCount, and omittedRecommendationCount; omitted details still exist in the saved project. do not claim omitted observations do not exist. Each shown observation lists allowedRecommendationCategories. Cite it only in one of those categories.
         Prefer one to three concise recommendations for a focused designer request. Keep summaries and rationales brief; do not reproduce source passages. Truncated observation descriptions are planning metadata, not complete game rules.
         Distinguish resolving uncertain rules, expanding a rule system, expanding game-specific content, adding game-specific evaluation coverage, and improving publication. Do not assume this game has monsters, items, skills, dice, levels, or any other common concept unless the inventory explicitly names it.
         Explain tradeoffs, an alternative approach where meaningful, uncertainty, and any reasonable difference of opinion with the designer direction. A difference of opinion is advice, not authority. State any designer choice needed before execution.
@@ -30,22 +31,29 @@ public sealed class DevelopmentPlanGenerationService(ILanguageModelClient client
         ArgumentNullException.ThrowIfNull(inventory);
         if (inventory.Observations.Count == 0) throw new ArgumentException("The inventory has no observations to support a development plan.", nameof(inventory));
         if (replaces is not null && string.IsNullOrWhiteSpace(revisionGuidance)) throw new ArgumentException("Revising a development plan requires designer guidance.", nameof(revisionGuidance));
+        if ((designerDirection?.Trim().Length ?? 0) + (revisionGuidance?.Trim().Length ?? 0) > MaximumDesignerGuidanceCharacters)
+            throw new ArgumentException($"Designer Direction And Revision Guidance Together Exceed {MaximumDesignerGuidanceCharacters} Characters. Shorten Those Instructions; The Saved Inventory Is Not Changed.");
+        var typeLimit = 6;
+        var priorLimit = 3;
         var contextObservations = SelectContextObservations(inventory, designerDirection, revisionGuidance);
         string BuildInput(IReadOnlyList<InventoryObservation> observations) => JsonSerializer.Serialize(new
         {
-            inventory = Summarize(inventory, observations),
+            inventory = Summarize(inventory, observations, typeLimit),
             designerDirection = string.IsNullOrWhiteSpace(designerDirection) ? null : designerDirection.Trim(),
-            priorPlan = replaces is null ? null : new { replaces.Id, replaces.Version, replaces.Summary, recommendations = replaces.Recommendations.Select(item => new { item.Id, item.Title, category = item.Category.ToString(), item.Goal }) },
+            priorPlan = replaces is null ? null : new { replaces.Id, replaces.Version, Summary = Shorten(replaces.Summary, 240), summaryTruncated = replaces.Summary.Length > 240, omittedRecommendationCount = Math.Max(0, replaces.Recommendations.Count - priorLimit), recommendations = replaces.Recommendations.Take(priorLimit).Select(item => new { item.Id, Title = Shorten(item.Title, 100), category = item.Category.ToString(), Goal = Shorten(item.Goal, 180), detailTruncated = item.Title.Length > 100 || item.Goal.Length > 180 }) },
             revisionGuidance = string.IsNullOrWhiteSpace(revisionGuidance) ? null : revisionGuidance.Trim()
         });
         var inputJson = BuildInput(contextObservations);
-        while (inputJson.Length > MaximumInputCharacters && contextObservations.Count > 1)
+        while (inputJson.Length > MaximumInputCharacters && (contextObservations.Count > 1 || typeLimit > 0 || priorLimit > 0))
         {
-            contextObservations = contextObservations.Take(contextObservations.Count - 1).ToArray();
+            if (contextObservations.Count > 10) contextObservations = contextObservations.Take(contextObservations.Count - 1).ToArray();
+            else if (typeLimit > 0) typeLimit--;
+            else if (priorLimit > 0) priorLimit--;
+            else contextObservations = contextObservations.Take(contextObservations.Count - 1).ToArray();
             inputJson = BuildInput(contextObservations);
         }
         if (inputJson.Length > MaximumInputCharacters)
-            throw new ArgumentException("The planner context is too large even with one observation. Shorten the designer direction or revision guidance before retrying.");
+            throw new ArgumentException("WorldSeed Could Not Fit Its Bounded Inventory Context. The Inventory Was Kept; This Is A Planner Context-Building Problem, Not A Request To Shorten Your Game Rules.");
         var contextInventory = inventory with { Observations = contextObservations };
         var messages = new List<LlmMessage>
         {
@@ -111,15 +119,18 @@ public sealed class DevelopmentPlanGenerationService(ILanguageModelClient client
         }).OrderByDescending(item => item.Relevance).ThenBy(item => item.Priority).ThenBy(item => item.Index).Select(item => item.Observation).ToArray();
         // Keep representative evidence from every observed category before filling
         // the remainder by designer direction; source-coverage rows cannot crowd out all other work.
-        return ranked.GroupBy(item => item.Kind).SelectMany(group => group.Take(2)).Concat(ranked)
+        return ranked.GroupBy(item => item.Kind).Select(group => group.First())
+            .Concat(ranked.GroupBy(item => item.Kind).SelectMany(group => group.Skip(1).Take(1))).Concat(ranked)
             .DistinctBy(item => item.Id).Take(MaximumContextObservations).ToArray();
     }
 
-    private static object Summarize(ProjectInventory inventory, IReadOnlyList<InventoryObservation> observations) => new
+    private static string Shorten(string text, int limit) => text.Length <= limit ? text : text[..limit] + "...";
+
+    private static object Summarize(ProjectInventory inventory, IReadOnlyList<InventoryObservation> observations, int typeLimit) => new
     {
         inventory.Id,
         inventory.Revision,
-        inventory.Sources,
+        sources = new { inventory.Sources.SourceCount, inventory.Sources.SourceCharacterCount, inventory.Sources.CompletedDraftCount, unreferencedSourceCount = inventory.Sources.UnreferencedSourceIds.Count },
         rules = new
         {
             inventory.Rules.RuleCount, inventory.Rules.CountsByKind, inventory.Rules.EvidenceBackedRuleCount,
@@ -128,7 +139,16 @@ public sealed class DevelopmentPlanGenerationService(ILanguageModelClient client
             conflictCount = inventory.Rules.Conflicts.Count,
             exclusionCount = inventory.Rules.Exclusions.Count
         },
-        inventory.Schema,
+        schema = new
+        {
+            inventory.Schema.DefinitionCounts, inventory.Schema.ValidationCount, inventory.Schema.ProposalDiffersFromActive,
+            contentTypeCount = inventory.Schema.ContentTypes.Count,
+            emptyContentTypeCount = inventory.Schema.ContentTypes.Count(type => type.CanonicalEntryCount == 0),
+            canonicalEntryCount = inventory.Schema.ContentTypes.Sum(type => type.CanonicalEntryCount),
+            omittedContentTypeCount = Math.Max(0, inventory.Schema.ContentTypes.Count - typeLimit),
+            contentTypes = inventory.Schema.ContentTypes.OrderByDescending(type => observations.Any(observation => observation.SubjectId == type.Id || observation.EvidenceIds.Contains(type.Id, StringComparer.Ordinal)))
+                .Take(typeLimit).Select(type => new { type.Id, Name = Shorten(type.Name, 120), nameTruncated = type.Name.Length > 120, type.PropertyCount, type.RequiredPropertyCount, type.CanonicalEntryCount, type.ProposalCount, type.HasCurrentBalanceProfile })
+        },
         inventory.Publication,
         observationCount = inventory.Observations.Count,
         omittedObservationCount = inventory.Observations.Count - observations.Count,
