@@ -50,10 +50,10 @@ docs/operations/owner-notifications.md
 *.docx
 *.pdf
 .codex/
-docs/
-qa/
-tools/
-schemas/
+/docs/
+/qa/
+/tools/
+/schemas/
 artifacts/
 .history-rewrite/
 .gitkeep
