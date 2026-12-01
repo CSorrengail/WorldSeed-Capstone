@@ -13,3 +13,10 @@ docs
 schemas
 tests
 tools
+.codex
+.history-rewrite
+.worldseed-notifications
+qa
+artifacts
+private
+.local

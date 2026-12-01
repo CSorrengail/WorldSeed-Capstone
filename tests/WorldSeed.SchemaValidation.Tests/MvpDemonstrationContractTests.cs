@@ -76,7 +76,7 @@ public class MvpDemonstrationContractTests
 
     private static JsonObject ReadContract(string fileName)
     {
-        var path = FindFile("qa", "fixtures", "mvp", "creatures", fileName);
+        var path = FindFile("tests", "Fixtures", "mvp", "creatures", fileName);
         return JsonNode.Parse(File.ReadAllText(path))!.AsObject();
     }
 

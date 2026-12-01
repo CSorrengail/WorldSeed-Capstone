@@ -8,7 +8,7 @@ import unittest
 
 class BoundedDotNetTests(unittest.TestCase):
     def invoke(self, operation, additional=(), exit_code=0):
-        wrapper = Path(__file__).resolve().parents[1] / "scripts" / "Invoke-BoundedDotNet.ps1"
+        wrapper = Path(__file__).resolve().parents[2] / "scripts" / "Invoke-BoundedDotNet.ps1"
         with tempfile.TemporaryDirectory(prefix="worldseed-bound-arguments-") as directory:
             project = Path(directory) / "Probe.csproj"
             project.write_text('<Project Sdk="Microsoft.NET.Sdk" />', encoding="utf-8")

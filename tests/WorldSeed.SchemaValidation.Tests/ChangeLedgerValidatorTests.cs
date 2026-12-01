@@ -8,7 +8,7 @@ public class ChangeLedgerValidatorTests
     [Fact]
     public void Validates_the_change_ledger_example()
     {
-        var ledger = ReadJson("schemas", "examples", "change-ledger.v0.1.example.json");
+        var ledger = ReadJson("tests", "Fixtures", "schemas", "change-ledger.json");
         var result = new ChangeLedgerValidator().Validate(ledger);
         Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Issues));
     }
@@ -16,7 +16,7 @@ public class ChangeLedgerValidatorTests
     [Fact]
     public void Rejects_broken_provenance_and_applied_changes_without_human_decisions()
     {
-        var ledger = ReadJson("schemas", "examples", "change-ledger.v0.1.example.json")!.AsObject();
+        var ledger = ReadJson("tests", "Fixtures", "schemas", "change-ledger.json")!.AsObject();
         ledger["interpretationProposals"]!.AsArray()[0]! ["sourceMaterialIds"] = new JsonArray("missing-source");
         ledger["interpretationProposals"]!.AsArray()[0]!.AsObject().Remove("proposedText");
         ledger["decisions"] = new JsonArray();

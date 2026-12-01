@@ -43,3 +43,18 @@ scripts/Set-WorldSeedWatchdogState.ps1
 scripts/Start-WorldSeedWatchdog.ps1
 scripts/Stop-WorldSeedWatchdog.ps1
 docs/operations/owner-notifications.md
+
+# Distribution repository: application, deployment and executable tests only.
+# Developer/owner documents and assistant configuration remain local.
+*.md
+*.docx
+*.pdf
+.codex/
+docs/
+qa/
+tools/
+schemas/
+artifacts/
+.history-rewrite/
+.gitkeep
+*.gguf

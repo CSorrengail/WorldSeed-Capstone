@@ -8,17 +8,17 @@ public class GameSchemaValidatorTests
     [Fact]
     public void Validates_the_v0_5_5e_subset()
     {
-        var path = FindFile("schemas", "examples", "dnd5e-2014-srd-subset.v0.5.schema.example.json");
+        var path = FindFile("tests", "Fixtures", "schemas", "dnd.schema.json");
         var result = new GameSchemaValidator().Validate(JsonNode.Parse(File.ReadAllText(path)));
         Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Issues));
     }
 
     [Theory]
-    [InlineData("carta-srd-patterns.v0.5.schema.example.json")]
-    [InlineData("wretched-and-alone-srd-patterns.v0.5.schema.example.json")]
+    [InlineData("carta.schema.json")]
+    [InlineData("wretched.schema.json")]
     public void Validates_non_tactical_srd_stress_test_schemas(string fileName)
     {
-        var path = FindFile("schemas", "examples", fileName);
+        var path = FindFile("tests", "Fixtures", "schemas", fileName);
         var result = new GameSchemaValidator().Validate(JsonNode.Parse(File.ReadAllText(path)));
         Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Issues));
     }
@@ -47,7 +47,7 @@ public class GameSchemaValidatorTests
     [InlineData("unresolved-relationship-end.json", "Relationship ends must reference")]
     public void Rejects_invalid_schema_fixtures(string fileName, string expectedMessage)
     {
-        var path = FindFile("schemas", "fixtures", "invalid-schema", fileName);
+        var path = FindFile("tests", "Fixtures", "schemas", "invalid", fileName);
         var result = new GameSchemaValidator().Validate(JsonNode.Parse(File.ReadAllText(path)));
         Assert.Contains(result.Issues, issue => issue.Message.Contains(expectedMessage));
     }
@@ -68,8 +68,8 @@ public class GameSchemaValidatorTests
     [Fact]
     public void Validates_game_data_against_the_5e_subset()
     {
-        var schema = ReadJson("schemas", "examples", "dnd5e-2014-srd-subset.v0.5.schema.example.json");
-        var data = ReadJson("schemas", "examples", "dnd5e-2014-srd-subset.v0.5.game-data.example.json");
+        var schema = ReadJson("tests", "Fixtures", "schemas", "dnd.schema.json");
+        var data = ReadJson("tests", "Fixtures", "schemas", "dnd.data.json");
         var result = new GameDataValidator().Validate(schema, data);
         Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Issues));
     }
@@ -77,8 +77,8 @@ public class GameSchemaValidatorTests
     [Fact]
     public void Rejects_game_data_that_breaks_a_numeric_constraint()
     {
-        var schema = ReadJson("schemas", "examples", "dnd5e-2014-srd-subset.v0.5.schema.example.json");
-        var data = ReadJson("schemas", "examples", "dnd5e-2014-srd-subset.v0.5.game-data.example.json");
+        var schema = ReadJson("tests", "Fixtures", "schemas", "dnd.schema.json");
+        var data = ReadJson("tests", "Fixtures", "schemas", "dnd.data.json");
         var spell = data!.AsObject()["entityInstances"]!.AsArray().OfType<JsonObject>().Single(instance => instance["id"]!.GetValue<string>() == "sample-spell");
         spell["values"]!["spell.level"] = 10;
         var result = new GameDataValidator().Validate(schema, data);
@@ -88,8 +88,8 @@ public class GameSchemaValidatorTests
     [Fact]
     public void Validates_wretched_and_alone_data_against_its_stress_test_schema()
     {
-        var schema = ReadJson("schemas", "examples", "wretched-and-alone-srd-patterns.v0.5.schema.example.json");
-        var data = ReadJson("schemas", "examples", "wretched-and-alone-srd-patterns.v0.5.game-data.example.json");
+        var schema = ReadJson("tests", "Fixtures", "schemas", "wretched.schema.json");
+        var data = ReadJson("tests", "Fixtures", "schemas", "wretched.data.json");
         var result = new GameDataValidator().Validate(schema, data);
         Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Issues));
     }
