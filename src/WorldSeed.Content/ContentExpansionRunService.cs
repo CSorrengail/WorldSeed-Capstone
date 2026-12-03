@@ -42,7 +42,9 @@ public enum ContentExpansionStageState
     BlockedByDependencies,
     ReadyToGenerate,
     AwaitingDesignerReview,
-    Complete
+    Complete,
+    Rejected,
+    BlockedByRejection
 }
 
 public sealed record ContentExpansionStageProgress(
@@ -52,7 +54,8 @@ public sealed record ContentExpansionStageProgress(
     int GeneratedCount,
     int AppliedCount,
     ContentExpansionStageState State,
-    IReadOnlyList<string> BlockingStageIds);
+    IReadOnlyList<string> BlockingStageIds,
+    int RejectedCount = 0);
 
 public sealed record ContentExpansionRunProgress(
     string RunId,
@@ -60,6 +63,7 @@ public sealed record ContentExpansionRunProgress(
     string? NextStageId)
 {
     public bool IsComplete => Stages.Count > 0 && Stages.All(stage => stage.State == ContentExpansionStageState.Complete);
+    public bool HasRejections => Stages.Any(stage => stage.State is ContentExpansionStageState.Rejected or ContentExpansionStageState.BlockedByRejection);
 }
 
 public sealed record ContentExpansionRunCreationRequest(
@@ -84,6 +88,18 @@ public interface IContentExpansionRunStore
 public static class ContentExpansionRunService
 {
     private const string FormatVersion = "0.1";
+
+    public static string? ContextIssue(ActiveGameSchema? schema, string? ruleSetId, int? ruleSetRevision, ContentExpansionRun? run = null)
+    {
+        if (schema is null || ruleSetId is null || ruleSetRevision is null)
+            return "Load An Active Schema And Working Rules Before Saving Or Generating An Expansion Run.";
+        if (schema.WorkingRuleSetId != ruleSetId || schema.WorkingRuleSetRevision != ruleSetRevision)
+            return $"The Active Schema Uses Working Rules Revision {schema.WorkingRuleSetRevision}, But Current Rules Are Revision {ruleSetRevision}. In Schema, Process The New Rules, Then Review And Activate The Updated Proposal. Return Here And Refresh Schema Status. Your Unsaved Stages Are Kept.";
+        if (run is not null && (run.ProjectId != schema.ProjectId || run.ActiveGameSchemaId != schema.Id || run.ActiveGameSchemaRevision != schema.Revision
+            || run.WorkingRuleSetId != ruleSetId || run.WorkingRuleSetRevision != ruleSetRevision))
+            return "This Run Uses An Older Schema Or Rules Revision. Its History Is Preserved. Save A New Run Against The Current Schema To Continue Generation.";
+        return null;
+    }
 
     public static ContentExpansionRun Create(
         string projectId,
@@ -129,7 +145,8 @@ public static class ContentExpansionRunService
         ContentExpansionRun run,
         IReadOnlyList<ContentExpansionProposalLink> links,
         IReadOnlyList<ContentProposal> proposals,
-        IReadOnlyList<ContentApplication> applications)
+        IReadOnlyList<ContentApplication> applications,
+        IReadOnlyList<ContentProposalDecision>? decisions = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         links ??= [];
@@ -139,6 +156,9 @@ public static class ContentExpansionRunService
             .GroupBy(item => item.Id, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var applied = applications.Where(item => item.ProjectId == run.ProjectId && item.Status == ContentApplicationStatus.Applied)
             .Select(item => (item.ProposalId, item.ProposalVersion)).ToHashSet();
+        var latestDecisions = (decisions ?? []).Where(item => item.ProjectId == run.ProjectId)
+            .GroupBy(item => (item.ProposalId, item.ProposalVersion))
+            .ToDictionary(group => group.Key, group => group.OrderBy(item => item.CreatedAt).Last().Kind);
         var progress = new List<ContentExpansionStageProgress>();
 
         foreach (var stage in run.Stages)
@@ -154,15 +174,20 @@ public static class ContentExpansionRunService
                 && proposal.WorkingRuleSetRevision == run.WorkingRuleSetRevision).ToArray();
             var generated = Math.Min(stage.Quantity, validLinks.Length);
             var appliedCount = validLinks.Count(link => applied.Contains((link.ProposalId, link.ProposalVersion)));
+            var rejectedCount = validLinks.Count(link => !applied.Contains((link.ProposalId, link.ProposalVersion))
+                && latestDecisions.GetValueOrDefault((link.ProposalId, link.ProposalVersion)) == ContentProposalDecisionKind.Rejected);
             var blockers = stage.DependsOnStageIds.Where(id => progress.First(item => item.StageId == id).State != ContentExpansionStageState.Complete).ToArray();
             var state = blockers.Length > 0
-                ? ContentExpansionStageState.BlockedByDependencies
+                ? blockers.Any(id => progress.First(item => item.StageId == id).State is ContentExpansionStageState.Rejected or ContentExpansionStageState.BlockedByRejection)
+                    ? ContentExpansionStageState.BlockedByRejection : ContentExpansionStageState.BlockedByDependencies
                 : appliedCount >= stage.Quantity
                     ? ContentExpansionStageState.Complete
+                    : rejectedCount > 0 && appliedCount + rejectedCount >= stage.Quantity
+                        ? ContentExpansionStageState.Rejected
                     : generated < stage.Quantity
                         ? ContentExpansionStageState.ReadyToGenerate
                         : ContentExpansionStageState.AwaitingDesignerReview;
-            progress.Add(new ContentExpansionStageProgress(stage.Id, stage.EntityTypeId, stage.Quantity, generated, appliedCount, state, blockers));
+            progress.Add(new ContentExpansionStageProgress(stage.Id, stage.EntityTypeId, stage.Quantity, generated, appliedCount, state, blockers, rejectedCount));
         }
 
         return new ContentExpansionRunProgress(run.Id, progress, progress.FirstOrDefault(item => item.State == ContentExpansionStageState.ReadyToGenerate)?.StageId);

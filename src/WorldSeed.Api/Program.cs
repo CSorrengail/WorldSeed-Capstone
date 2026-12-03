@@ -320,12 +320,13 @@ projects.MapGet("/{projectId}/content-expansion-runs", async (
     CancellationToken cancellationToken) =>
 {
     var allProposals = await proposals.ListProposalsAsync(projectId, cancellationToken);
+    var allDecisions = await proposals.ListDecisionsAsync(projectId, cancellationToken);
     var allApplications = await applications.ListAsync(projectId, cancellationToken);
     var result = new List<ContentExpansionRunWorkspaceItem>();
     foreach (var run in await runs.ListRunsAsync(projectId, cancellationToken))
     {
         var links = await runs.ListProposalLinksAsync(projectId, run.Id, cancellationToken);
-        result.Add(new ContentExpansionRunWorkspaceItem(run, links, ContentExpansionRunService.Evaluate(run, links, allProposals, allApplications)));
+        result.Add(new ContentExpansionRunWorkspaceItem(run, links, ContentExpansionRunService.Evaluate(run, links, allProposals, allApplications, allDecisions)));
     }
     return Results.Ok(result);
 });
@@ -342,6 +343,8 @@ projects.MapPost("/{projectId}/content-expansion-runs", async (
     var schema = await activeSchemas.LoadAsync(projectId, cancellationToken);
     var workingRules = await ruleSets.LoadAsync(projectId, cancellationToken);
     if (schema is null || workingRules is null) return Results.Conflict("A current active schema and Working Rule Set are required before planning content expansion.");
+    if (ContentExpansionRunService.ContextIssue(schema, workingRules.Id, workingRules.Revision) is { } contextIssue)
+        return Results.Conflict(contextIssue);
     try
     {
         var run = ContentExpansionRunService.Create(projectId, request.Name, schema, workingRules.Id, workingRules.Revision, request.Stages, DateTimeOffset.UtcNow);

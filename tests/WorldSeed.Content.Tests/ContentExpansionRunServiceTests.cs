@@ -54,6 +54,72 @@ public sealed class ContentExpansionRunServiceTests
     }
 
     [Fact]
+    public void Rejected_slots_are_resolved_as_rejected_and_never_unlock_dependencies()
+    {
+        var run = CreateRun();
+        var one = Proposal("one", "faction");
+        var two = Proposal("two", "faction");
+        var links = new[] { ContentExpansionRunService.LinkProposal(run, "factions", one, [], [one, two], [], Now),
+            new ContentExpansionProposalLink("link2", "project", run.Id, "factions", 2, two.Id, two.Version, Now) };
+        var decisions = new[] { ContentProposalLifecycleService.Decide(one, ContentProposalDecisionKind.Rejected, "Different direction.", Now),
+            ContentProposalLifecycleService.Decide(two, ContentProposalDecisionKind.Rejected, "Different direction.", Now) };
+        var result = ContentExpansionRunService.Evaluate(run, links, [one, two], [], decisions);
+        Assert.Equal(ContentExpansionStageState.Rejected, result.Stages[0].State);
+        Assert.Equal(2, result.Stages[0].RejectedCount);
+        Assert.Equal(ContentExpansionStageState.BlockedByRejection, result.Stages[1].State);
+        Assert.True(result.HasRejections);
+        Assert.False(result.IsComplete);
+        Assert.Null(result.NextStageId);
+    }
+
+    [Fact]
+    public void Only_latest_exact_project_and_version_decisions_count_and_applications_remain_complete()
+    {
+        var run = ContentExpansionRunService.Create("project", "Single", Schema(), "rules", 2, [new("single", "faction", 1, "Create one.", [])], Now);
+        var proposal = Proposal("one", "faction");
+        var link = ContentExpansionRunService.LinkProposal(run, "single", proposal, [], [proposal], [], Now);
+        var rejected = ContentProposalLifecycleService.Decide(proposal, ContentProposalDecisionKind.Rejected, null, Now);
+        ContentExpansionRunProgress Evaluate(params ContentProposalDecision[] decisions) => ContentExpansionRunService.Evaluate(run, [link], [proposal], [], decisions);
+        Assert.Equal(0, Evaluate(rejected with { ProjectId = "other" }, rejected with { ProposalVersion = 99 }).Stages[0].RejectedCount);
+        var approval = rejected with { Kind = ContentProposalDecisionKind.Approved, CreatedAt = Now.AddMinutes(1) };
+        Assert.Equal(ContentExpansionStageState.AwaitingDesignerReview, Evaluate(approval, rejected).Stages[0].State);
+        var applied = ContentExpansionRunService.Evaluate(run, [link], [proposal], [Applied(proposal)], [rejected]);
+        Assert.True(applied.IsComplete);
+        Assert.Equal(0, applied.Stages[0].RejectedCount);
+    }
+
+    [Fact]
+    public void Mixed_rejected_and_pending_slots_still_require_review_and_independent_stages_can_continue()
+    {
+        var run = CreateRun();
+        var one = Proposal("one", "faction");
+        var two = Proposal("two", "faction");
+        var links = new[] { new ContentExpansionProposalLink("link1", "project", run.Id, "factions", 1, one.Id, 1, Now),
+            new ContentExpansionProposalLink("link2", "project", run.Id, "factions", 2, two.Id, 1, Now) };
+        var rejection = ContentProposalLifecycleService.Decide(one, ContentProposalDecisionKind.Rejected, null, Now);
+        var pending = ContentExpansionRunService.Evaluate(run, links, [one, two], [], [rejection]);
+        Assert.Equal(ContentExpansionStageState.AwaitingDesignerReview, pending.Stages[0].State);
+        Assert.Equal(1, pending.Stages[0].RejectedCount);
+        var independent = run with { Stages = [run.Stages[0], run.Stages[1] with { DependsOnStageIds = [] }] };
+        var resolved = ContentExpansionRunService.Evaluate(independent, links, [one, two], [Applied(two)], [rejection]);
+        Assert.Equal(ContentExpansionStageState.Rejected, resolved.Stages[0].State);
+        Assert.Equal("creatures", resolved.NextStageId);
+    }
+
+    [Fact]
+    public void Stale_context_explains_recovery_and_never_relaxes_exact_revision_bindings()
+    {
+        var schema = Schema();
+        var issue = ContentExpansionRunService.ContextIssue(schema, "rules", 3);
+        Assert.Contains("Revision 2", issue);
+        Assert.Contains("Revision 3", issue);
+        Assert.Contains("Review And Activate", issue);
+        Assert.Null(ContentExpansionRunService.ContextIssue(schema, "rules", 2));
+        Assert.Throws<ArgumentException>(() => ContentExpansionRunService.Create("project", "Run", schema, "rules", 3, CreateRun().Stages, Now));
+        Assert.Contains("Older Schema", ContentExpansionRunService.ContextIssue(schema with { Revision = 4 }, "rules", 2, CreateRun()));
+    }
+
+    [Fact]
     public void Linking_never_approves_applies_or_overfills_a_stage()
     {
         var run = CreateRun();
