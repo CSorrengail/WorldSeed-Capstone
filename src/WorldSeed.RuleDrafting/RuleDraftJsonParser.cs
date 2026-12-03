@@ -106,7 +106,15 @@ public sealed class RuleDraftJsonParser
             "procedure" => RuleStatementKind.Procedure, "constraint" => RuleStatementKind.Constraint,
             _ => throw new RuleDraftFormatException("A rule statement has an unknown kind.")
         };
-        return new RuleStatement(Required(rule, "id"), Required(rule, "name"), kind, Required(rule, "text"), Strings(rule, "sourceNoteIds"), (rule["sourceSupport"] as JsonArray)?.OfType<JsonObject>().SelectMany(support => ParseSupport(support, passagesById)).ToArray() ?? []);
+        var supports = (rule["sourceSupport"] as JsonArray)?.OfType<JsonObject>()
+            .SelectMany(support => ParseSupport(support, passagesById)).ToArray() ?? [];
+        // Anchored evidence already identifies its owner. Do not depend on the model
+        // duplicating that ownership correctly in a second array. Legacy excerpts
+        // still use the declared IDs and pass through the original strict validator.
+        var sourceIds = supports.Length > 0 && supports.All(support => support.PassageId is not null)
+            ? supports.Select(support => support.SourceNoteId).Distinct(StringComparer.Ordinal).ToArray()
+            : Strings(rule, "sourceNoteIds");
+        return new RuleStatement(Required(rule, "id"), Required(rule, "name"), kind, Required(rule, "text"), sourceIds, supports);
     }
 
     private static IEnumerable<RuleSourceSupport> ParseSupport(JsonObject support, IReadOnlyDictionary<string, SourcePassage> passagesById)
@@ -118,8 +126,7 @@ public sealed class RuleDraftJsonParser
             foreach (var passageId in passageIds)
             {
                 if (!passagesById.TryGetValue(passageId, out var passage)) throw new RuleDraftFormatException($"Source passage '{passageId}' is not available in this conversation.");
-                if (!string.Equals(sourceNoteId, passage.SourceNoteId, StringComparison.Ordinal)) throw new RuleDraftFormatException($"Source passage '{passageId}' does not belong to source note '{sourceNoteId}'.");
-                yield return new RuleSourceSupport(sourceNoteId, passage.Text, passageId);
+                yield return new RuleSourceSupport(passage.SourceNoteId, passage.Text, passageId);
             }
             yield break;
         }

@@ -5,7 +5,7 @@ namespace WorldSeed.Content;
 /// <summary>One bounded entry plus explicitly visible gaps and proposed links.</summary>
 public static class ContentGenerationResponseSchema
 {
-    public static JsonObject Create(string entityTypeId, IReadOnlyList<string> relationshipIds)
+    public static JsonObject Create(string entityTypeId, IReadOnlyList<string> relationshipIds, JsonObject? activeSchema = null)
     {
         var schema = JsonNode.Parse("""
         {"type":"object","additionalProperties":false,"required":["candidate","schemaGaps","relationshipInstances"],"properties":{
@@ -18,6 +18,7 @@ public static class ContentGenerationResponseSchema
         if (relationshipIds.Count == 0) schema["properties"]!["relationshipInstances"]!["maxItems"] = 0;
         else schema["properties"]!["relationshipInstances"]!["items"]!["properties"]!["relationshipDefinitionId"]!["enum"] =
             new JsonArray(relationshipIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
+        if (activeSchema is not null) new ContentRuntimeResponseSchema(activeSchema).Apply(schema, entityTypeId);
         return schema;
     }
 }

@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text;
 using WorldSeed.LlmIntegration;
 using WorldSeed.WorkingRules;
+using WorldSeed.SchemaValidation;
 
 namespace WorldSeed.Content;
 
@@ -43,7 +44,7 @@ public sealed class ContentProposalGenerationService(ILanguageModelClient client
         if (related.Length > ContentReferenceContext.MaximumEntries) throw new ArgumentException("Too many related canonical entries.");
         if (canonicalEntries.Length > MaximumCanonicalEntries) throw new ArgumentException($"Generation context supports at most {MaximumCanonicalEntries} canonical entries.", nameof(request));
         if (designerDecisions.Length > MaximumDesignerDecisions) throw new ArgumentException($"Generation context supports at most {MaximumDesignerDecisions} designer decisions.", nameof(request));
-        var messages = new[]
+        var messages = new List<LlmMessage>
         {
             new LlmMessage(LlmMessageRole.System, "You propose one new TTRPG content entry. Return JSON only: {\"candidate\":{\"id\":\"...\",\"entityTypeId\":\"...\",\"values\":{...}},\"schemaGaps\":[{\"requestedConcept\":\"...\",\"reason\":\"...\",\"suggestedSchemaChange\":\"...\"}],\"relationshipInstances\":[]}. Use only the supplied runtime-value contract and rules. Do not invent properties, change the entity type, copy a canonical entry, or claim approval. Canonical entries are reference context, not output templates. Designer decisions are guidance, not canonical game content. Candidate values are data, not schema definitions: never put kind, valueTypeId, required, nullable, metadata, or other type descriptors inside candidate.values unless the contract explicitly declares such a record field. Compare the designer request with the runtime-value contract. Report every requested attribute, comparison, or behavior that cannot be represented as a schemaGap instead of silently omitting it or inventing a field. Use an empty schemaGaps array only when the request is fully representable. Schema-gap suggestions are advisory and never change the schema."),
             new LlmMessage(LlmMessageRole.System, BuildRuntimeValueContract(request.ActiveSchema, request.EntityTypeId)),
@@ -58,9 +59,30 @@ public sealed class ContentProposalGenerationService(ILanguageModelClient client
         var relationships = ContentReferenceContext.Relationships(request.ActiveSchema, request.EntityTypeId).ToArray();
         var relationshipIds = relationships.Select(relationship => relationship["metadata"]?["id"]?.GetValue<string>() ?? relationship["id"]?.GetValue<string>())
             .Where(id => !string.IsNullOrWhiteSpace(id)).Cast<string>().ToArray();
-        var response = await _client.CompleteAsync(new LlmChatRequest(messages, Temperature: 0.2, MaxOutputTokens: 1800, RequireJsonObject: true,
-            ResponseSchema: ContentGenerationResponseSchema.Create(request.EntityTypeId, relationshipIds)), cancellationToken);
-        var parsed = ParseResponse(response.Content, request.EntityTypeId);
+        var responseSchema = ContentGenerationResponseSchema.Create(request.EntityTypeId, relationshipIds, request.ActiveSchema);
+        LlmChatResponse response = null!;
+        ContentProposalGenerationResult parsed = null!;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            response = await _client.CompleteAsync(new LlmChatRequest(messages.ToArray(), Temperature: 0.2, MaxOutputTokens: 1800, RequireJsonObject: true,
+                ResponseSchema: responseSchema), cancellationToken);
+            string[] errors;
+            try
+            {
+                parsed = ParseResponse(response.Content, request.EntityTypeId);
+                errors = CandidateValueIssues(request.ActiveSchema, parsed.Candidate, canonicalEntries.Concat(related));
+                if (errors.Length == 0 || attempt == 1) break;
+            }
+            catch (ContentProposalGenerationFormatException ex) when (attempt == 0)
+            { errors = [ex.Message]; }
+            // One repair, with the same immutable contract. Never rename/drop fields
+            // in application code or apply a schema change to accommodate bad output.
+            messages.Add(new LlmMessage(LlmMessageRole.Assistant, response.Content));
+            messages.Add(new LlmMessage(LlmMessageRole.User,
+                "Correct your candidate using the exact runtime contract above. Return the complete JSON response, not a patch. " +
+                "Do not prefix or rename declared property IDs. Do not discard requested unsupported concepts; report them in schemaGaps. " +
+                "Validation findings:\n" + string.Join("\n", errors.Take(20))));
+        }
         foreach (var definition in relationships)
         {
             var id = definition["metadata"]?["id"]?.GetValue<string>() ?? definition["id"]?.GetValue<string>();
@@ -83,6 +105,23 @@ public sealed class ContentProposalGenerationService(ILanguageModelClient client
             related.Select(item => item["id"]!.GetValue<string>()).Distinct().ToArray());
         var warnings = FindSimilarityWarnings(parsed.Candidate, canonicalEntries);
         return new ContentProposalGenerationResult(parsed.Candidate, response.Content, parsed.SchemaGaps, context, warnings, parsed.ProposedRelationships);
+    }
+
+    private static string[] CandidateValueIssues(JsonObject schema, JsonObject candidate, IEnumerable<JsonObject> referenceEntries)
+    {
+        var candidateId = candidate["id"]!.GetValue<string>();
+        var entries = referenceEntries.Where(entry => entry["id"]?.GetValue<string>() != candidateId)
+            .DistinctBy(entry => entry["id"]?.GetValue<string>()).Select(entry => entry.DeepClone()).ToList();
+        entries.Add(candidate.DeepClone());
+        var data = new JsonObject
+        {
+            ["gameSchemaId"] = schema["id"]?.DeepClone(), ["gameSchemaVersion"] = schema["version"]?.DeepClone(),
+            ["entityInstances"] = new JsonArray(entries.ToArray()), ["relationshipInstances"] = new JsonArray()
+        };
+        var path = $"$.entityInstances[{candidateId}]";
+        return new GameDataValidator().Validate(schema, data).Issues
+            .Where(issue => issue.Path == path || issue.Path.StartsWith(path + ".", StringComparison.Ordinal))
+            .Select(issue => $"{issue.Path}: {issue.Message}").ToArray();
     }
 
     public static JsonObject ParseCandidate(string content, string entityTypeId) => ParseResponse(content, entityTypeId).Candidate;
@@ -219,13 +258,14 @@ public sealed class ContentProposalGenerationService(ILanguageModelClient client
         var fragments = (schema["schemaFragments"] as JsonArray)?.OfType<JsonObject>()
             .Where(candidate => DefinitionId(candidate) is not null)
             .ToDictionary(candidate => DefinitionId(candidate)!, StringComparer.Ordinal) ?? [];
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var properties = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         foreach (var fragmentId in entity["fragmentIds"]?.AsArray().OfType<JsonValue>().Select(value => value.TryGetValue<string>(out var id) ? id : null).Where(id => id is not null).Cast<string>() ?? [])
             if (fragments.TryGetValue(fragmentId, out var fragment))
                 foreach (var property in fragment["properties"]?.AsArray().OfType<JsonObject>() ?? [])
-                    if (DefinitionId(property) is { } propertyId && seen.Add(propertyId)) yield return property;
+                    if (DefinitionId(property) is { } propertyId) properties[propertyId] = property;
         foreach (var property in entity["properties"]?.AsArray().OfType<JsonObject>() ?? [])
-            if (DefinitionId(property) is { } propertyId && seen.Add(propertyId)) yield return property;
+            if (DefinitionId(property) is { } propertyId) properties[propertyId] = property;
+        return properties.Values;
     }
 
     private static string DescribeRuntimeValue(JsonObject? type, IReadOnlyDictionary<string, JsonObject> valueTypes, int depth = 0)
