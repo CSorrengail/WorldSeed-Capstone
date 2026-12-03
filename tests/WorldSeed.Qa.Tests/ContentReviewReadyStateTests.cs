@@ -13,10 +13,13 @@ namespace WorldSeed.Qa.Tests;
 
 public sealed class ContentReviewReadyStateTests
 {
-    [AvaloniaFact]
-    public async Task Loaded_workspace_keeps_generation_available_and_explains_missing_setup()
+    [AvaloniaTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Loaded_workspace_keeps_generation_available_and_explains_missing_setup(int invalidResponses)
     {
-        using var model = new HttpClient(new ModelHandler());
+        var modelHandler = new ModelHandler(invalidResponses);
+        using var model = new HttpClient(modelHandler);
         using var api = new HttpClient(new ProposalApiHandler()) { BaseAddress = new Uri("http://qa.invalid/") };
         var window = new MainWindow(model, api);
         try
@@ -93,20 +96,28 @@ public sealed class ContentReviewReadyStateTests
             Assert.Equal(0, window.FindControl<ListBox>("ContentProposalList")!.SelectedIndex);
             Assert.Contains("coal-stalker", window.FindControl<TextBox>("ContentProposalEditor")!.Text);
             Assert.Contains("Saved proposal version 1", window.FindControl<TextBlock>("ContentProposalStatusText")!.Text);
-            Assert.Contains("Allowed entry IDs: 'skirmisher'", window.FindControl<TextBox>("ContentMechanicalValidationText")!.Text);
+            Assert.Equal(2, modelHandler.RequestCount);
+            Assert.Contains(invalidResponses == 1 ? "Passed:" : "Allowed entry IDs: 'skirmisher'", window.FindControl<TextBox>("ContentMechanicalValidationText")!.Text);
             Assert.Contains("Open Game-Specific Balance Profile", window.FindControl<TextBox>("ContentBalanceEvaluationText")!.Text);
-            Assert.Contains("threat rating", window.FindControl<TextBlock>("ContentSchemaGapText")!.Text);
-            Assert.True(window.FindControl<Button>("OpenSchemaForContentGapButton")!.IsVisible);
+            if (invalidResponses == 2) Assert.Contains("threat rating", window.FindControl<TextBlock>("ContentSchemaGapText")!.Text);
+            else Assert.Contains("fits the active schema", window.FindControl<TextBlock>("ContentSchemaGapText")!.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(invalidResponses == 2, window.FindControl<Button>("OpenSchemaForContentGapButton")!.IsVisible);
 
             window.FindControl<TextBox>("ContentProposalDecisionNoteText")!.Text = "Use a valid creature role.";
             Assert.True(await window.RequestContentProposalRevisionAsync());
             Assert.Equal("Generate Requested Revision", generate.Content);
             Assert.Contains("Use a valid creature role.", request.Text);
             Assert.Contains("Existing Candidate", request.Text);
-            Assert.Contains("Allowed entry IDs: 'skirmisher'", request.Text);
+            if (invalidResponses == 2) Assert.Contains("Allowed entry IDs: 'skirmisher'", request.Text);
+            else
+            {
+                Assert.Contains("skirmisher", request.Text);
+                Assert.DoesNotContain("Allowed entry IDs:", request.Text);
+            }
 
             await window.GenerateContentProposalAsync();
 
+            Assert.Equal(3, modelHandler.RequestCount);
             Assert.Contains("Saved replacement version 2 against schema revision 1", window.FindControl<TextBlock>("ContentProposalStatusText")!.Text);
             Assert.Contains("skirmisher", window.FindControl<TextBox>("ContentProposalEditor")!.Text);
             Assert.Contains("fits the active schema", window.FindControl<TextBlock>("ContentSchemaGapText")!.Text, StringComparison.OrdinalIgnoreCase);
@@ -378,13 +389,14 @@ public sealed class ContentReviewReadyStateTests
         finally { window.Close(); }
     }
 
-    private sealed class ModelHandler : HttpMessageHandler
+    private sealed class ModelHandler(int invalidResponses) : HttpMessageHandler
     {
         private int _requestCount;
+        public int RequestCount => _requestCount;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var first = Interlocked.Increment(ref _requestCount) == 1;
+            var first = Interlocked.Increment(ref _requestCount) <= invalidResponses;
             var role = first ? "wrong" : "skirmisher";
             var schemaGaps = first
                 ? "[{\"requestedConcept\":\"threat rating\",\"reason\":\"The active schema has no threat-rating property.\",\"suggestedSchemaChange\":\"Add a game-specific threat-rating rule and property.\"}]"
