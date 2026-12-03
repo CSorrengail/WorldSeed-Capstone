@@ -6,11 +6,34 @@ using WorldSeed.Content;
 using WorldSeed.DesignSessions;
 using WorldSeed.GameData;
 using WorldSeed.WorkingRules;
+using Avalonia.VisualTree;
 
 namespace WorldSeed.Qa.Tests;
 
 public sealed class ContentReviewWorkspaceTests
 {
+    [AvaloniaFact]
+    public void Candidate_editor_keeps_multiline_height_with_long_coverage_messages()
+    {
+        using var model = new HttpClient(new OfflineHandler());
+        using var api = new HttpClient(new OfflineHandler()) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = new TestMainWindow(model, api);
+        try
+        {
+            window.FindControl<TabControl>("WorkspaceTabs")!.SelectedIndex = 4;
+            window.FindControl<TextBlock>("ContentSchemaGapText")!.Text = string.Join("\n", Enumerable.Repeat("A requested concept needs schema review.", 20));
+            var editor = window.FindControl<TextBox>("ContentProposalEditor")!;
+            editor.Text = "{\n  \"id\": \"new-entry\",\n  \"values\": {}\n}";
+            window.Show();
+            window.UpdateLayout();
+            Assert.True(editor.Bounds.Height >= 260);
+            var scroller = Assert.Single(editor.GetVisualAncestors().OfType<ScrollViewer>());
+            Assert.True(scroller.Extent.Height > scroller.Viewport.Height);
+            Assert.True(window.FindControl<Button>("SaveContentProposalRevisionButton")!.IsVisible);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public void Content_review_workspace_is_present_and_refuses_generation_without_project_context()
     {
