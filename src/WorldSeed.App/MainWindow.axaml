@@ -107,6 +107,8 @@
                   <Button Name="ClearContentExpansionPlanButton" Content="Clear Plan" Click="ClearContentExpansionPlan_Click"/>
                 </WrapPanel>
                 <ListBox Name="PlannedContentExpansionStageList" MinHeight="110"/>
+                <TextBlock Name="ContentExpansionContextText" Text="Load An Active Schema And Working Rules." TextWrapping="Wrap"/>
+                <WrapPanel ItemSpacing="8" LineSpacing="8"><Button Name="RefreshExpansionContextButton" Content="Refresh Schema Status" Click="RefreshExpansionContext_Click"/><Button Name="OpenSchemaForExpansionButton" Content="Open Schema" Click="OpenSchemaWorkspace_Click" IsVisible="False"/></WrapPanel>
                 <Button Name="SaveContentExpansionRunButton" Content="Save Expansion Run" Click="SaveContentExpansionRun_Click"/>
               </StackPanel>
             </ScrollViewer>

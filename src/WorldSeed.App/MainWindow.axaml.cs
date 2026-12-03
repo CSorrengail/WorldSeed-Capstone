@@ -1958,7 +1958,7 @@ public partial class MainWindow : Window
         RefreshContentProposalView();
     }
 
-    private async Task LoadContentExpansionRunsAsync(string projectId)
+    internal async Task LoadContentExpansionRunsAsync(string projectId)
     {
         var selectedId = (SavedContentExpansionRunList.SelectedItem as ContentExpansionRunListItem)?.Workspace.Run.Id;
         try
@@ -3143,6 +3143,7 @@ public partial class MainWindow : Window
         ContentProposalList.SelectedIndex = selectedProposalId is null ? -1 : Array.FindIndex(visibleProposals, item => item.Id == selectedProposalId);
 
         RefreshSelectedContentProposalView();
+        RefreshContentExpansionReadiness();
     }
 
     private void RefreshSelectedContentProposalView()
@@ -3519,6 +3520,12 @@ public partial class MainWindow : Window
             ContentExpansionRunStatusText.Text = "Add At Least One Stage Before Saving The Run.";
             return false;
         }
+        if (ContentExpansionRunService.ContextIssue(_activeGameSchema, _workingRuleSet?.Id, _workingRuleSet?.Revision) is { } contextIssue)
+        {
+            ContentExpansionRunStatusText.Text = contextIssue;
+            RefreshContentExpansionReadiness();
+            return false;
+        }
         try
         {
             var saved = await _contentExpansionRunsClient.CreateAsync(_project.Id, new ContentExpansionRunCreationRequest(ContentExpansionRunNameText.Text ?? string.Empty, _plannedContentExpansionStages.ToArray()));
@@ -3532,6 +3539,15 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppLog.Error("Save content expansion run", ex);
+            if (ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Conflict })
+            {
+                await RefreshExpansionContextAsync();
+                if (ContentExpansionRunService.ContextIssue(_activeGameSchema, _workingRuleSet?.Id, _workingRuleSet?.Revision) is { } issue)
+                {
+                    ContentExpansionRunStatusText.Text = issue;
+                    return false;
+                }
+            }
             ContentExpansionRunStatusText.Text = ex is HttpRequestException ? ex.Message : "Could Not Save The Expansion Run. See The Diagnostic Log.";
             return false;
         }
@@ -3542,6 +3558,48 @@ public partial class MainWindow : Window
         if (_project is not null) await LoadContentExpansionRunsAsync(_project.Id);
     }
 
+    private async void RefreshExpansionContext_Click(object? sender, RoutedEventArgs e) => await RefreshExpansionContextAsync();
+
+    internal async Task<bool> RefreshExpansionContextAsync()
+    {
+        if (_project is null || _contentExpansionRunning) return false;
+        var projectId = _project.Id;
+        try
+        {
+            var schema = await _gameDataWorkspace.LoadActiveSchemaAsync(projectId);
+            var rules = await WorkingRuleStore().LoadAsync(projectId);
+            var data = schema is null ? null : await _gameDataWorkspace.LoadGameDataAsync(projectId);
+            if (_project?.Id != projectId) return false;
+            _activeGameSchema = schema;
+            _workingRuleSet = rules;
+            _projectGameData = data;
+            RefreshWorkingRulesView();
+            RefreshGameDataView();
+            RefreshSavedContentExpansionRunView();
+            ContentExpansionRunStatusText.Text = ContentExpansionRunService.ContextIssue(schema, rules?.Id, rules?.Revision, SelectedContentExpansionRun?.Run)
+                ?? "Schema Status Refreshed. Your Unsaved Stages Are Kept; You Can Save A New Run.";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Refresh expansion schema status", ex);
+            ContentExpansionRunStatusText.Text = "Could Not Refresh Schema Status. Your Unsaved Stages Are Kept. See The Diagnostic Log.";
+            return false;
+        }
+    }
+
+    private void RefreshContentExpansionReadiness()
+    {
+        var issue = ContentExpansionRunService.ContextIssue(_activeGameSchema, _workingRuleSet?.Id, _workingRuleSet?.Revision);
+        ContentExpansionContextText.Text = issue ?? $"Ready: Schema Revision {_activeGameSchema!.Revision}, Working Rules Revision {_workingRuleSet!.Revision}.";
+        OpenSchemaForExpansionButton.IsVisible = issue is not null && _project is not null;
+        SaveContentExpansionRunButton.IsEnabled = _project is not null && issue is null && !_contentExpansionRunning;
+        RefreshExpansionContextButton.IsEnabled = _project is not null && !_contentExpansionRunning;
+        var workspace = SelectedContentExpansionRun;
+        GenerateNextExpansionStageButton.IsEnabled = workspace?.Progress.NextStageId is not null && !_contentExpansionRunning
+            && ContentExpansionRunService.ContextIssue(_activeGameSchema, _workingRuleSet?.Id, _workingRuleSet?.Revision, workspace.Run) is null;
+    }
+
     private void SavedContentExpansionRunList_SelectionChanged(object? sender, SelectionChangedEventArgs e) => RefreshSavedContentExpansionRunView();
 
     private ContentExpansionRunWorkspaceItem? SelectedContentExpansionRun => (SavedContentExpansionRunList.SelectedItem as ContentExpansionRunListItem)?.Workspace;
@@ -3549,7 +3607,9 @@ public partial class MainWindow : Window
     private void RefreshSavedContentExpansionRunView()
     {
         var workspace = SelectedContentExpansionRun;
-        GenerateNextExpansionStageButton.IsEnabled = workspace?.Progress.NextStageId is not null && !_contentExpansionRunning;
+        RefreshContentExpansionReadiness();
+        var contextIssue = ContentExpansionRunService.ContextIssue(_activeGameSchema, _workingRuleSet?.Id, _workingRuleSet?.Revision, workspace?.Run);
+        GenerateNextExpansionStageButton.IsEnabled = workspace?.Progress.NextStageId is not null && contextIssue is null && !_contentExpansionRunning;
         if (workspace is null)
         {
             ContentExpansionRunDetailText.Text = "Select A Saved Expansion Run To Review Its Stages And Progress.";
@@ -3561,14 +3621,25 @@ public partial class MainWindow : Window
             var stage = workspace.Run.Stages.Single(item => item.Id == progress.StageId);
             var typeName = _gameDataEntityTypes.FirstOrDefault(item => item.Id == stage.EntityTypeId)?.Name ?? stage.EntityTypeId;
             var dependencyText = stage.DependsOnStageIds.Count == 0 ? "None" : string.Join(", ", stage.DependsOnStageIds);
-            return $"{typeName} — {progress.State}\nGenerated: {progress.GeneratedCount}/{progress.Quantity}; Applied: {progress.AppliedCount}/{progress.Quantity}\nDependencies: {dependencyText}\nInstruction: {stage.DesignerInstruction}";
+            return $"{typeName} — {ExpansionStageLabel(progress.State)}\nGenerated: {progress.GeneratedCount}/{progress.Quantity}; Applied: {progress.AppliedCount}/{progress.Quantity}; Rejected: {progress.RejectedCount}\nDependencies: {dependencyText}\nInstruction: {stage.DesignerInstruction}";
         }));
-        ContentExpansionRunStatusText.Text = workspace.Progress.IsComplete
+        ContentExpansionRunStatusText.Text = contextIssue ?? (workspace.Progress.IsComplete
             ? "This Expansion Run Is Complete. Every Planned Proposal Was Applied To Canonical Game Data."
             : workspace.Progress.NextStageId is not null
                 ? "The Next Stage Is Ready To Generate. Nothing Will Be Approved Or Applied Automatically."
-                : "Review, Approve, And Apply The Generated Proposals In Content Review Before The Next Dependency Stage Can Begin.";
+                : workspace.Progress.HasRejections
+                    ? "This Run Has Rejected Content. Dependent Stages Stay Blocked; Start A New Run To Try Different Content."
+                    : "Review, Approve, And Apply The Generated Proposals In Content Review Before The Next Dependency Stage Can Begin.");
     }
+
+    private static string ExpansionStageLabel(ContentExpansionStageState state) => state switch
+    {
+        ContentExpansionStageState.BlockedByDependencies => "Blocked By Dependencies",
+        ContentExpansionStageState.BlockedByRejection => "Blocked By Rejection",
+        ContentExpansionStageState.ReadyToGenerate => "Ready To Generate",
+        ContentExpansionStageState.AwaitingDesignerReview => "Awaiting Designer Review",
+        _ => state.ToString()
+    };
 
     private async void GenerateNextExpansionStage_Click(object? sender, RoutedEventArgs e) => await GenerateNextExpansionStageAsync();
 
@@ -3576,6 +3647,12 @@ public partial class MainWindow : Window
     {
         var workspace = SelectedContentExpansionRun;
         if (_project is null || workspace?.Progress.NextStageId is null || _contentExpansionRunning) return 0;
+        if (ContentExpansionRunService.ContextIssue(_activeGameSchema, _workingRuleSet?.Id, _workingRuleSet?.Revision, workspace.Run) is { } contextIssue)
+        {
+            ContentExpansionRunStatusText.Text = contextIssue;
+            RefreshSavedContentExpansionRunView();
+            return 0;
+        }
         var stage = workspace.Run.Stages.Single(item => item.Id == workspace.Progress.NextStageId);
         var progress = workspace.Progress.Stages.Single(item => item.StageId == stage.Id);
         var typeIndex = _gameDataEntityTypes.FindIndex(item => item.Id == stage.EntityTypeId);
@@ -4074,7 +4151,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> SaveContentProposalDecisionAsync(ContentProposalDecisionKind kind)
+    internal async Task<bool> SaveContentProposalDecisionAsync(ContentProposalDecisionKind kind)
     {
         var proposal = SelectedContentProposal;
         if (proposal is null) return false;
@@ -4086,6 +4163,7 @@ public partial class MainWindow : Window
             _pendingContentApplicationProposalId = null;
             ContentProposalDecisionNoteText.Text = string.Empty;
             RefreshContentProposalView();
+            if (_contentExpansionRuns.Count > 0) await LoadContentExpansionRunsAsync(proposal.ProjectId);
             ContentProposalStatusText.Text = $"Recorded {DisplayDecision(kind)} for proposal version {proposal.Version}.";
             AppLog.Info($"Recorded content decision '{decision.Id}' for proposal '{proposal.Id}'.");
             return true;
@@ -4887,7 +4965,7 @@ public partial class MainWindow : Window
     }
     private sealed record ContentExpansionRunListItem(ContentExpansionRunWorkspaceItem Workspace)
     {
-        public override string ToString() => $"{Workspace.Run.Name} — {(Workspace.Progress.IsComplete ? "Complete" : Workspace.Progress.NextStageId is null ? "Awaiting Review" : "Ready")}";
+        public override string ToString() => $"{Workspace.Run.Name} — {(Workspace.Progress.IsComplete ? "Complete" : Workspace.Progress.NextStageId is not null ? "Ready" : Workspace.Progress.HasRejections ? "Stopped By Rejection" : "Awaiting Review")}";
     }
     private sealed record EvaluationProposalListItem(EvaluationAssistanceProposal Proposal, EvaluationProposalDecisionKind? Decision)
     {
