@@ -12,7 +12,9 @@ public sealed record ContentTypeConsolidationRequest(IReadOnlyList<ContentTypeMe
 public sealed record ContentTypeConsolidationPreview(string Fingerprint, int PreviousTypeCount, int ResultTypeCount,
     int MigratedEntryCount, IReadOnlyList<string> Changes);
 public sealed record ContentTypeConsolidationAudit(IReadOnlyList<ContentTypeMergeGroup> Groups, string PreviewFingerprint,
-    IReadOnlyList<string> Changes);
+    IReadOnlyList<string> Changes, IReadOnlyList<DefinitionSource>? PreviousDefinitionSources = null,
+    IReadOnlyList<ContentTypeFieldMapping>? FieldMappings = null);
+public sealed record ContentTypeFieldMapping(string SourceTypeId, string SourcePropertyId, string TargetTypeId, string TargetPropertyId);
 public sealed record PreparedContentTypeConsolidation(ContentTypeConsolidationPreview Preview, ProjectSchemaProposal Proposal,
     ActiveGameSchema ActiveSchema, ProjectGameData GameData, SchemaTransitionRecord Transition);
 
@@ -96,6 +98,7 @@ public static class ContentTypeConsolidationService
         string Mapped(string id) => typeMap.GetValueOrDefault(id, id);
         var changes = new List<string>();
         var variantSources = new List<(string ValueTypeId, string TargetId)>();
+        var fieldMappings = new List<ContentTypeFieldMapping>();
         var root = JsonNode.Parse(data.DataJson)!.AsObject();
         var migratedCount = 0;
         foreach (var group in groups)
@@ -103,6 +106,8 @@ public static class ContentTypeConsolidationService
             var target = types[group.TargetTypeId];
             var members = group.SourceTypeIds.Prepend(group.TargetTypeId).Select(id => types[id]).ToArray();
             var memberFields = members.Select(member => EffectiveFields(schema, member)).ToArray();
+            for (var memberIndex = 0; memberIndex < members.Length; memberIndex++)
+                fieldMappings.AddRange(memberFields[memberIndex].Keys.Select(id => new ContentTypeFieldMapping(Id(members[memberIndex]), id, group.TargetTypeId, id)));
             var merged = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
             foreach (var fields in memberFields)
                 foreach (var (id, field) in fields)
@@ -167,7 +172,8 @@ public static class ContentTypeConsolidationService
         var updatedData = data with { ActiveGameSchemaRevision = updatedActive.Revision, DataJson = root.ToJsonString(), UpdatedAt = now };
         RequireValid(GameDataService.Validate(updatedActive, updatedData), "The Selected Merge Would Invalidate Saved Entries Or Relationships");
         var preview = new ContentTypeConsolidationPreview(fingerprint, types.Count, entities.Count, migratedCount, changes);
-        var audit = new ContentTypeConsolidationAudit(groups.Select(group => group with { SourceTypeIds = group.SourceTypeIds.ToArray() }).ToArray(), fingerprint, changes);
+        var audit = new ContentTypeConsolidationAudit(groups.Select(group => group with { SourceTypeIds = group.SourceTypeIds.ToArray() }).ToArray(), fingerprint, changes,
+            proposal.DefinitionSources.Select(source => source with { WorkingRuleIds = source.WorkingRuleIds.ToArray() }).ToArray(), fieldMappings);
         var transition = new SchemaTransitionRecord("schema-consolidation-" + Guid.NewGuid().ToString("N"), active.ProjectId, "0.1", proposal.Id,
             active.Revision, updatedActive.Revision, SchemaTransitionKind.ContentTypeConsolidation, active.SchemaJson, data.DataJson,
             updatedActive.SchemaJson, updatedData.DataJson, now, audit);

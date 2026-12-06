@@ -37,6 +37,8 @@ public class ContentTypeConsolidationTests
         Assert.Equal(beforeData, result.Transition.PreviousGameDataJson);
         Assert.NotNull(result.Transition.Consolidation);
         Assert.Equal(result.Preview.Fingerprint, result.Transition.Consolidation.PreviewFingerprint);
+        Assert.Contains(result.Transition.Consolidation.PreviousDefinitionSources!, source => source.DefinitionId == "remoteLocation");
+        Assert.Contains(result.Transition.Consolidation.FieldMappings!, mapping => mapping.SourceTypeId == "remoteLocation" && mapping.SourcePropertyId == "distance" && mapping.TargetTypeId == "location");
         Assert.Contains("location", result.Proposal.DefinitionSources.Select(source => source.DefinitionId));
         Assert.DoesNotContain("remoteLocation", result.Proposal.DefinitionSources.Select(source => source.DefinitionId));
         Assert.Equal(2, result.Proposal.RuleAssessments!.Count);
