@@ -67,6 +67,26 @@ public class ContentTypeConsolidationWorkspaceTests
     }
 
     [AvaloniaFact]
+    public async Task Partial_model_review_enhances_matching_family_and_keeps_other_suggestions()
+    {
+        var schema = Schema();
+        schema["entityTypes"]!.AsArray().Add(JsonNode.Parse("""{"metadata":{"id":"place","name":"Place"}}"""));
+        schema["entityTypes"]!.AsArray().Add(JsonNode.Parse("""{"metadata":{"id":"placeDetail","name":"Place Detail"}}"""));
+        using var api = new HttpClient(new PreviewApi()) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = new ContentTypeConsolidationWindow("project", schema, api, new ReviewModel());
+        try
+        {
+            Assert.Equal(2, window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>().Count());
+            Assert.True(await window.ReviewTypesAsync());
+            var groups = window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>().Select(check => (ContentTypeMergeGroup)check.Tag!).ToArray();
+            Assert.Equal(2, groups.Length);
+            Assert.Contains(groups, group => group.TargetTypeId == "place" && group.SourceTypeIds.Contains("placeDetail"));
+            Assert.Contains(groups, group => group.TargetTypeId == "scene" && group.SourceTypeIds.Count == 2);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task Model_review_keeps_selected_groups_and_can_be_stopped_without_losing_existing_suggestions()
     {
         var handler = new PreviewApi();

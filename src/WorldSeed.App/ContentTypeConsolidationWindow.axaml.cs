@@ -21,6 +21,7 @@ public partial class ContentTypeConsolidationWindow : Window
     private TypeItem[] _types = [];
     private readonly HashSet<string> _selectedSourceIds = new(StringComparer.Ordinal);
     private readonly HashSet<CheckBox> _manualGroups = [];
+    private readonly HashSet<CheckBox> _modelGroups = [];
     private ILanguageModelClient? _reviewModel;
     private JsonObject _schema = new();
     private CancellationTokenSource? _reviewCancellation;
@@ -57,14 +58,24 @@ public partial class ContentTypeConsolidationWindow : Window
         if (_groups.Count == 0) ConsolidationStatusText.Text = "No Name-Based Suggestions. Use Choose A Different Group To Select Related Types.";
     }
 
-    private void AddGroup(ContentTypeMergeGroup group, IReadOnlyList<TypeItem> types, bool selected, bool manual = false, string? reason = null)
+    private void AddGroup(ContentTypeMergeGroup group, IReadOnlyList<TypeItem> types, bool selected, bool manual = false, string? reason = null, bool model = false)
     {
         string Label(string id) => types.First(type => type.Id == id).Name;
         var check = new CheckBox { Tag = group, IsChecked = selected,
             Content = new TextBlock { Text = $"Use {group.TargetName ?? Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}" + (reason is null ? "" : "\n" + reason), TextWrapping = TextWrapping.Wrap } };
-        check.IsCheckedChanged += (_, _) => InvalidatePreview();
+        check.IsCheckedChanged += (_, _) =>
+        {
+            if (check.IsChecked == true)
+            {
+                var ids = group.SourceTypeIds.Append(group.TargetTypeId).ToHashSet(StringComparer.Ordinal);
+                foreach (var other in _groups.Where(other => other != check && other.IsChecked == true))
+                    if (((ContentTypeMergeGroup)other.Tag!).SourceTypeIds.Append(((ContentTypeMergeGroup)other.Tag!).TargetTypeId).Any(ids.Contains)) other.IsChecked = false;
+            }
+            InvalidatePreview();
+        };
         _groups.Add(check);
         if (manual) _manualGroups.Add(check);
+        if (model) _modelGroups.Add(check);
         MergeGroupsPanel.Children.Add(check);
         InvalidatePreview();
     }
@@ -77,7 +88,7 @@ public partial class ContentTypeConsolidationWindow : Window
     private void SelectAll_Click(object? sender, RoutedEventArgs e)
     {
         var used = SelectedGroups().SelectMany(group => group.SourceTypeIds.Append(group.TargetTypeId)).ToHashSet(StringComparer.Ordinal);
-        foreach (var check in _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check)))
+        foreach (var check in _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check)).OrderByDescending(_modelGroups.Contains))
         {
             var group = (ContentTypeMergeGroup)check.Tag!;
             var ids = group.SourceTypeIds.Append(group.TargetTypeId).ToArray();
@@ -155,11 +166,18 @@ public partial class ContentTypeConsolidationWindow : Window
             cancellation.Token.ThrowIfCancellationRequested();
             if (suggestions.Count > 0)
             {
-                foreach (var check in _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check)).ToArray())
-                { _groups.Remove(check); MergeGroupsPanel.Children.Remove(check); }
-                foreach (var suggestion in suggestions) AddGroup(suggestion.Group, _types, false, reason: suggestion.Reason);
+                var assigned = suggestions.SelectMany(suggestion => suggestion.Group.SourceTypeIds.Append(suggestion.Group.TargetTypeId)).ToHashSet(StringComparer.Ordinal);
+                foreach (var suggestion in suggestions)
+                {
+                    var existing = _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check) &&
+                        ((ContentTypeMergeGroup)check.Tag!).TargetTypeId == suggestion.Group.TargetTypeId).ToArray();
+                    var sources = suggestion.Group.SourceTypeIds.Concat(existing.SelectMany(check => ((ContentTypeMergeGroup)check.Tag!).SourceTypeIds)
+                        .Where(id => !assigned.Contains(id))).Distinct(StringComparer.Ordinal).ToArray();
+                    foreach (var check in existing) { _groups.Remove(check); _modelGroups.Remove(check); MergeGroupsPanel.Children.Remove(check); }
+                    AddGroup(suggestion.Group with { SourceTypeIds = sources }, _types, false, reason: suggestion.Reason, model: true);
+                }
             }
-            ConsolidationStatusText.Text = $"Added {suggestions.Count} Model Suggestions. Review Their Meaning, Select The Groups You Want, Then Preview Changes. Unassigned Types Stay Separate.";
+            ConsolidationStatusText.Text = $"Added {suggestions.Count} Model Suggestions. Other Suggestions And Selected Groups Are Kept. Review The Groups, Then Preview Changes. Model Suggestions May Be Incomplete.";
             return true;
         }
         catch (OperationCanceledException) { ConsolidationStatusText.Text = "Model Review Stopped. Existing Suggestions And Selections Are Kept."; return false; }
