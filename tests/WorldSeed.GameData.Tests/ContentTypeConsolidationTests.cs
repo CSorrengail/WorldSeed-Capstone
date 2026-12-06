@@ -71,19 +71,49 @@ public class ContentTypeConsolidationTests
     }
 
     [Fact]
-    public void Conflicts_overlaps_pending_schema_changes_and_stale_rules_are_refused()
+    public void Overlaps_pending_schema_changes_and_stale_rules_are_refused()
     {
         var f = Fixture();
         Assert.Throws<GameDataFormatException>(() => ContentTypeConsolidationService.Prepare(f.Proposal, f.Active, f.Data, f.Rules,
             [Groups[0], new("person", ["remoteLocation"])], Now));
         Assert.Throws<GameDataFormatException>(() => ContentTypeConsolidationService.Prepare(f.Proposal, f.Active, f.Data, f.Rules with { Revision = 2 }, Groups, Now));
         Assert.Throws<GameDataFormatException>(() => ContentTypeConsolidationService.Prepare(f.Proposal with { SchemaJson = f.Proposal.SchemaJson.Replace("World", "Changed World") }, f.Active, f.Data, f.Rules, Groups, Now));
+    }
+
+    [Fact]
+    public void Conflicting_fields_keep_their_contract_values_and_scoped_rule_targets_under_distinct_names()
+    {
+        var f = Fixture();
         var schema = JsonNode.Parse(f.Active.SchemaJson)!.AsObject();
         schema["entityTypes"]![1]!["properties"]![0]!["valueType"]!["name"] = "integer";
+        schema["rules"] = JsonNode.Parse("""[{"metadata":{"id":"label-check","name":"Label Check"},"targets":[{"definitionIds":["remoteLocation"],"propertyIds":["label"]}]}]""");
         var active = f.Active with { SchemaJson = schema.ToJsonString() };
-        var error = Assert.Throws<GameDataFormatException>(() => ContentTypeConsolidationService.Prepare(f.Proposal with { SchemaJson = active.SchemaJson }, active,
-            GameDataService.CreateEmpty(active, Now), f.Rules, Groups, Now));
-        Assert.Contains("Conflicting", error.Message);
+        var root = JsonNode.Parse(f.Data.DataJson)!.AsObject();
+        root["entityInstances"]![1]!["values"]!["label"] = 7;
+        var result = ContentTypeConsolidationService.Prepare(f.Proposal with { SchemaJson = active.SchemaJson }, active,
+            f.Data with { DataJson = root.ToJsonString() }, f.Rules, Groups, Now);
+        Assert.True(GameDataService.Validate(result.ActiveSchema, result.GameData).IsValid);
+        var migrated = JsonNode.Parse(result.GameData.DataJson)!;
+        Assert.Equal("Town", migrated["entityInstances"]![0]!["values"]!["label"]!.GetValue<string>());
+        Assert.Equal(7, migrated["entityInstances"]![1]!["values"]!["remoteLocation.label"]!.GetValue<int>());
+        Assert.Null(migrated["entityInstances"]![1]!["values"]!["label"]);
+        var updated = JsonNode.Parse(result.ActiveSchema.SchemaJson)!;
+        Assert.Equal("location", updated["rules"]![0]!["targets"]![0]!["definitionIds"]![0]!.GetValue<string>());
+        Assert.Equal("remoteLocation.label", updated["rules"]![0]!["targets"]![0]!["propertyIds"]![0]!.GetValue<string>());
+        Assert.Contains(result.Preview.Changes, change => change.Contains("Separate Field"));
+        Assert.Contains(result.Transition.Consolidation!.FieldMappings!, mapping => mapping.SourceTypeId == "remoteLocation" && mapping.SourcePropertyId == "label" && mapping.TargetPropertyId == "remoteLocation.label");
+    }
+
+    [Fact]
+    public void Designer_can_name_a_shared_family_without_changing_its_stable_id_or_original_variant_labels()
+    {
+        var f = Fixture();
+        var result = ContentTypeConsolidationService.Prepare(f.Proposal, f.Active, f.Data, f.Rules,
+            [Groups[0] with { TargetName = "Places" }], Now);
+        var schema = JsonNode.Parse(result.ActiveSchema.SchemaJson)!;
+        Assert.Equal("location", schema["entityTypes"]![0]!["metadata"]!["id"]!.GetValue<string>());
+        Assert.Equal("Places", schema["entityTypes"]![0]!["metadata"]!["name"]!.GetValue<string>());
+        Assert.Equal("Location", schema["valueTypes"]![0]!["entries"]![0]!["name"]!.GetValue<string>());
     }
 
     [Fact]

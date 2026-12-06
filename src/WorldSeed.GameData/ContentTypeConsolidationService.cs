@@ -7,7 +7,7 @@ using WorldSeed.WorkingRules;
 
 namespace WorldSeed.GameData;
 
-public sealed record ContentTypeMergeGroup(string TargetTypeId, IReadOnlyList<string> SourceTypeIds);
+public sealed record ContentTypeMergeGroup(string TargetTypeId, IReadOnlyList<string> SourceTypeIds, string? TargetName = null);
 public sealed record ContentTypeConsolidationRequest(IReadOnlyList<ContentTypeMergeGroup> Groups, string? PreviewFingerprint = null);
 public sealed record ContentTypeConsolidationPreview(string Fingerprint, int PreviousTypeCount, int ResultTypeCount,
     int MigratedEntryCount, IReadOnlyList<string> Changes);
@@ -101,37 +101,61 @@ public static class ContentTypeConsolidationService
         var fieldMappings = new List<ContentTypeFieldMapping>();
         var root = JsonNode.Parse(data.DataJson)!.AsObject();
         var migratedCount = 0;
+        var allIds = AllObjects(schema).Select(Id).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
         foreach (var group in groups)
         {
             var target = types[group.TargetTypeId];
             var members = group.SourceTypeIds.Prepend(group.TargetTypeId).Select(id => types[id]).ToArray();
+            var originalNames = members.ToDictionary(Id, Name, StringComparer.Ordinal);
+            if (!string.IsNullOrWhiteSpace(group.TargetName)) target["metadata"]!["name"] = group.TargetName.Trim();
             var memberFields = members.Select(member => EffectiveFields(schema, member)).ToArray();
-            for (var memberIndex = 0; memberIndex < members.Length; memberIndex++)
-                fieldMappings.AddRange(memberFields[memberIndex].Keys.Select(id => new ContentTypeFieldMapping(Id(members[memberIndex]), id, group.TargetTypeId, id)));
             var merged = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-            foreach (var fields in memberFields)
-                foreach (var (id, field) in fields)
+            var mappings = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+            var variants = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            for (var memberIndex = 0; memberIndex < members.Length; memberIndex++)
+            {
+                var member = members[memberIndex];
+                var map = new Dictionary<string, string>(StringComparer.Ordinal);
+                mappings[Id(member)] = map;
+                foreach (var (id, field) in memberFields[memberIndex])
                 {
-                    if (merged.TryGetValue(id, out var previous) && !JsonNode.DeepEquals(Contract(previous), Contract(field)))
-                        throw new GameDataFormatException($"Cannot Merge Into '{Name(target)}': Field '{id}' Has Conflicting Types, Constraints, Nullability, Or Defaults. Keep Those Types Separate Until Their Field Meaning Is Resolved.");
-                    merged.TryAdd(id, (JsonObject)field.DeepClone());
+                    if (!variants.TryGetValue(id, out var existing)) variants[id] = existing = [];
+                    var destinationId = existing.FirstOrDefault(candidate => JsonNode.DeepEquals(Contract(merged[candidate]), Contract(field)));
+                    if (destinationId is null)
+                    {
+                        destinationId = existing.Count == 0 ? id : Unique(Id(member) + "." + id, allIds);
+                        allIds.Add(destinationId);
+                        var copy = (JsonObject)field.DeepClone();
+                        copy["metadata"]!["id"] = destinationId;
+                        if (destinationId != id)
+                        {
+                            copy["metadata"]!["name"] = Name(field) + " (" + Name(member) + ")";
+                            changes.Add($"{Name(target)}: Keep The Different '{Name(field)}' Definition From {Name(member)} As A Separate Field Named '{Name(copy)}'. Its Type, Constraints, Defaults And Existing Values Are Preserved.");
+                        }
+                        merged[destinationId] = copy;
+                        existing.Add(destinationId);
+                    }
+                    map[id] = destinationId;
+                    fieldMappings.Add(new(Id(member), id, group.TargetTypeId, destinationId));
                 }
+            }
             var optionalized = new List<string>();
             foreach (var (id, field) in merged)
             {
-                var required = memberFields.All(fields => fields.TryGetValue(id, out var member) && member["required"]?.GetValue<bool>() == true);
+                var required = members.Select((member, index) => (Map: mappings[Id(member)], Fields: memberFields[index]))
+                    .All(member => member.Map.Any(pair => pair.Value == id && member.Fields[pair.Key]["required"]?.GetValue<bool>() == true));
                 if (!required && field["required"]?.GetValue<bool>() == true) optionalized.Add(id);
                 field["required"] = required;
             }
             // Keep the original variant as explicit data instead of losing its category on retyping.
-            var allIds = AllObjects(schema).Select(Id).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
             var variantId = Unique(group.TargetTypeId + "-original-type", allIds);
             allIds.Add(variantId);
             var valueTypeId = Unique(group.TargetTypeId + "-variants", allIds);
+            allIds.Add(valueTypeId);
             if (schema["valueTypes"] is null) schema["valueTypes"] = new JsonArray();
             var valueTypes = schema["valueTypes"]!.AsArray();
             valueTypes.Add(new JsonObject { ["metadata"] = new JsonObject { ["id"] = valueTypeId, ["name"] = Name(target) + " Variant" },
-                ["kind"] = "enumeration", ["entries"] = new JsonArray(members.Select(member => (JsonNode?)new JsonObject { ["id"] = Id(member), ["name"] = Name(member) }).ToArray()) });
+                ["kind"] = "enumeration", ["entries"] = new JsonArray(members.Select(member => (JsonNode?)new JsonObject { ["id"] = Id(member), ["name"] = originalNames[Id(member)] }).ToArray()) });
             variantSources.Add((valueTypeId, group.TargetTypeId));
             merged[variantId] = new JsonObject { ["metadata"] = new JsonObject { ["id"] = variantId, ["name"] = "Original Content Type" },
                 ["valueType"] = new JsonObject { ["kind"] = "definedValueType", ["valueTypeId"] = valueTypeId }, ["required"] = false, ["nullable"] = false };
@@ -145,7 +169,10 @@ public static class ContentTypeConsolidationService
                 var oldType = instance["entityTypeId"]?.GetValue<string>() ?? "";
                 if (!members.Any(member => Id(member) == oldType)) continue;
                 instance["entityTypeId"] = group.TargetTypeId;
-                instance["values"]![variantId] = oldType;
+                var values = new JsonObject();
+                foreach (var pair in instance["values"]!.AsObject()) values[mappings[oldType].GetValueOrDefault(pair.Key, pair.Key)] = pair.Value?.DeepClone();
+                values[variantId] = oldType;
+                instance["values"] = values;
                 migratedCount++;
             }
             foreach (var sourceId in group.SourceTypeIds) entities.Remove(types[sourceId]);
@@ -153,6 +180,7 @@ public static class ContentTypeConsolidationService
             if (optionalized.Count > 0) changes.Add($"{Name(target)}: {optionalized.Count} Variant-Specific Required Fields Become Optional On The Shared Type. Original Working Rules Remain Unchanged.");
             changes.Add($"{Name(target)}: References To A Merged Variant Now Accept The Shared Type. Review Variant-Specific Restrictions In The Working Rules.");
         }
+        RewritePropertyTargets(schema, fieldMappings);
         RewriteTypeReferences(schema, typeMap);
         RequireValid(new GameSchemaValidator().Validate(schema), "The Selected Merge Would Leave Invalid Schema References");
         var sources = proposal.DefinitionSources.GroupBy(source => Mapped(source.DefinitionId), StringComparer.Ordinal)
@@ -178,6 +206,25 @@ public static class ContentTypeConsolidationService
             active.Revision, updatedActive.Revision, SchemaTransitionKind.ContentTypeConsolidation, active.SchemaJson, data.DataJson,
             updatedActive.SchemaJson, updatedData.DataJson, now, audit);
         return new(preview, updatedProposal, updatedActive, updatedData, transition);
+    }
+
+    private static void RewritePropertyTargets(JsonObject schema, IReadOnlyList<ContentTypeFieldMapping> mappings)
+    {
+        foreach (var definition in Objects(schema["rules"]).Concat(Objects(schema["validations"])))
+            foreach (var target in Objects(definition["targets"]))
+            {
+                if (target["propertyIds"] is not JsonArray properties) continue;
+                var scope = Strings(target["definitionIds"]).ToHashSet(StringComparer.Ordinal);
+                var ids = new List<string>();
+                foreach (var propertyId in Strings(properties))
+                {
+                    var mapped = mappings.Where(mapping => mapping.SourcePropertyId == propertyId && (scope.Count == 0 || scope.Contains(mapping.SourceTypeId))).ToArray();
+                    ids.AddRange(mapped.Select(mapping => mapping.TargetPropertyId));
+                    // Unscoped targets keep their original meaning for unrelated owners too.
+                    if (mapped.Length == 0 || scope.Count == 0 || scope.Any(id => !mappings.Any(mapping => mapping.SourceTypeId == id))) ids.Add(propertyId);
+                }
+                target["propertyIds"] = new JsonArray(ids.Distinct(StringComparer.Ordinal).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
+            }
     }
 
     private static void RewriteTypeReferences(JsonNode? node, IReadOnlyDictionary<string, string> map)

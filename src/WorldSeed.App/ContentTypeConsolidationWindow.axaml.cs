@@ -36,7 +36,7 @@ public partial class ContentTypeConsolidationWindow : Window
     {
         string Label(string id) => types.First(type => type.Id == id).Name;
         var check = new CheckBox { Tag = group, IsChecked = selected,
-            Content = new TextBlock { Text = $"Keep {Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}", TextWrapping = TextWrapping.Wrap } };
+            Content = new TextBlock { Text = $"Use {group.TargetName ?? Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}", TextWrapping = TextWrapping.Wrap } };
         check.IsCheckedChanged += (_, _) => InvalidatePreview();
         _groups.Add(check);
         MergeGroupsPanel.Children.Add(check);
@@ -57,7 +57,8 @@ public partial class ContentTypeConsolidationWindow : Window
         var ids = sources.Append(target.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var check in _groups)
             if (check.Tag is ContentTypeMergeGroup group && group.SourceTypeIds.Append(group.TargetTypeId).Any(ids.Contains)) check.IsChecked = false;
-        AddGroup(new(target.Id, sources), MergeTargetList.Items.Cast<TypeItem>().ToArray(), true);
+        AddGroup(new(target.Id, sources, string.IsNullOrWhiteSpace(MergeFamilyNameText.Text) ? null : MergeFamilyNameText.Text.Trim()), MergeTargetList.Items.Cast<TypeItem>().ToArray(), true);
+        MergeFamilyNameText.Text = string.Empty;
     }
     private IReadOnlyList<ContentTypeMergeGroup> SelectedGroups() => _groups.Where(check => check.IsChecked == true).Select(check => (ContentTypeMergeGroup)check.Tag!).ToArray();
     private void SetBusy(bool busy)
@@ -65,6 +66,7 @@ public partial class ContentTypeConsolidationWindow : Window
         _busy = busy;
         MergeGroupsPanel.IsEnabled = !busy;
         MergeTargetList.IsEnabled = MergeSourceList.IsEnabled = AddManualMergeGroupButton.IsEnabled = SelectSuggestedGroupsButton.IsEnabled = !busy;
+        MergeFamilyNameText.IsEnabled = !busy;
         PreviewConsolidationButton.IsEnabled = CancelConsolidationButton.IsEnabled = !busy;
         ApplyConsolidationButton.IsEnabled = !busy && _preview is not null;
     }

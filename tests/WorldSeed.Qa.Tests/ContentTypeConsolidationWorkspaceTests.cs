@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
 using WorldSeed.App;
 using WorldSeed.GameData;
 
@@ -64,6 +65,29 @@ public class ContentTypeConsolidationWorkspaceTests
     }
 
     [AvaloniaFact]
+    public async Task Manual_group_can_override_a_suggestion_and_name_the_shared_family()
+    {
+        var handler = new PreviewApi();
+        using var api = new HttpClient(handler) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = new ContentTypeConsolidationWindow("project", Schema(), api);
+        try
+        {
+            var original = Assert.Single(window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>());
+            original.IsChecked = true;
+            window.FindControl<ComboBox>("MergeTargetList")!.SelectedIndex = 0;
+            var sources = window.FindControl<ListBox>("MergeSourceList")!;
+            sources.SelectedItems!.Add(sources.Items[1]);
+            window.FindControl<TextBox>("MergeFamilyNameText")!.Text = "Narrative";
+            window.FindControl<Button>("AddManualMergeGroupButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(original.IsChecked);
+            Assert.True(await window.PreviewAsync());
+            Assert.Equal("Narrative", Assert.Single(handler.Previewed!.Groups).TargetName);
+            Assert.Single(handler.Previewed.Groups[0].SourceTypeIds);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void Workflow_tabs_are_ordered_and_optional_workspaces_follow_content_review()
     {
         using var model = new HttpClient(new NoRequests());
@@ -84,10 +108,12 @@ public class ContentTypeConsolidationWorkspaceTests
         public int Calls;
         public bool Conflict;
         public ContentTypeConsolidationRequest? Applied;
+        public ContentTypeConsolidationRequest? Previewed;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Calls++;
             Assert.Equal(HttpMethod.Post, request.Method);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/preview")) Previewed = await request.Content!.ReadFromJsonAsync<ContentTypeConsolidationRequest>(cancellationToken: token);
             if (request.RequestUri!.AbsolutePath.EndsWith("/apply"))
             {
                 Applied = await request.Content!.ReadFromJsonAsync<ContentTypeConsolidationRequest>(cancellationToken: token);
