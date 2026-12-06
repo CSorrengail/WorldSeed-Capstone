@@ -128,7 +128,7 @@ public sealed class ProjectInventoryWorkspaceTests
             Assert.True(await window.CreateProjectInventoryAsync());
             window.FindControl<ComboBox>("InventoryCoverageList")!.SelectedIndex = 0;
             Assert.True(window.OpenInventoryEvidence());
-            Assert.Equal(4, window.FindControl<TabControl>("WorkspaceTabs")!.SelectedIndex);
+            Assert.Same(window.FindControl<TabItem>("ContentReviewTab"), window.FindControl<TabControl>("WorkspaceTabs")!.SelectedItem);
             Assert.Equal(0, window.FindControl<ListBox>("ContentProposalList")!.SelectedIndex);
         }
         finally { window.Close(); }

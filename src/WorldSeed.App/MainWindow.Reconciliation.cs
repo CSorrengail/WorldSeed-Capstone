@@ -139,7 +139,7 @@ public partial class MainWindow
             _schemaProposal = candidate;
             _schemaTransitionReview = null;
             RefreshSchemaView();
-            WorkspaceTabs.SelectedIndex = 2;
+            WorkspaceTabs.SelectedItem = SchemaTab;
             SchemaStatusText.Text = "Rule Citations Updated. Review The Schema And Any Mechanical Changes, Then Review And Activate The Proposal. Nothing Is Activated Automatically.";
             return true;
         }

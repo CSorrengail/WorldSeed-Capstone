@@ -20,7 +20,7 @@ public sealed class ContentReviewWorkspaceTests
         var window = new TestMainWindow(model, api);
         try
         {
-            window.FindControl<TabControl>("WorkspaceTabs")!.SelectedIndex = 4;
+            window.FindControl<TabControl>("WorkspaceTabs")!.SelectedItem = window.FindControl<TabItem>("ContentReviewTab");
             window.FindControl<TextBlock>("ContentSchemaGapText")!.Text = string.Join("\n", Enumerable.Repeat("A requested concept needs schema review.", 20));
             var editor = window.FindControl<TextBox>("ContentProposalEditor")!;
             editor.Text = "{\n  \"id\": \"new-entry\",\n  \"values\": {}\n}";

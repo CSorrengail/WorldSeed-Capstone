@@ -2145,7 +2145,7 @@ public partial class MainWindow : Window
             else recovery = existing;
             RefreshNotes();
             SourceNotesList.SelectedIndex = _project.SourceNotes.ToList().FindIndex(source => source.Id == recovery.Id);
-            WorkspaceTabs.SelectedIndex = 0;
+            WorkspaceTabs.SelectedItem = SourcesTab;
             ShowSelectedSource();
             if (SessionFor(recovery) is not null) return true;
             var service = CreateService(model, out var capture);
@@ -2172,7 +2172,7 @@ public partial class MainWindow : Window
             var proposal = _contentProposalItems.FirstOrDefault(item => observation.EvidenceIds.Contains(item.Id, StringComparer.Ordinal));
             if (proposal is not null)
             {
-                WorkspaceTabs.SelectedIndex = 4;
+                WorkspaceTabs.SelectedItem = ContentReviewTab;
                 RefreshContentProposalView();
                 SelectContentProposal(proposal.Id);
                 if (SelectedContentProposal?.Id == proposal.Id) return true;
@@ -2189,7 +2189,7 @@ public partial class MainWindow : Window
                 SourceNotesList.SelectedIndex = _project.SourceNotes.ToList().FindIndex(item => item.Id == source.Id);
                 if (SourceNotesList.SelectedIndex >= 0)
                 {
-                    WorkspaceTabs.SelectedIndex = 0;
+                    WorkspaceTabs.SelectedItem = SourcesTab;
                     ShowSelectedSource();
                     if (session is not null)
                         RuleList.SelectedIndex = _projectRules.FindIndex(item => item.SessionId == session.Id && observation.EvidenceIds.Contains(item.Rule.Id, StringComparer.Ordinal));
@@ -2344,7 +2344,7 @@ public partial class MainWindow : Window
         }
         if (progress.Stage is ExpansionProgressStage.SchemaProposalReady or ExpansionProgressStage.SchemaActivated)
         {
-            WorkspaceTabs.SelectedIndex = 2;
+            WorkspaceTabs.SelectedItem = SchemaTab;
             RefreshSchemaView(preserveStatus: true);
             SchemaStatusText.Text = progress.Stage == ExpansionProgressStage.SchemaActivated
                 ? "This Expansion's Schema Changes Are Active."
@@ -2360,7 +2360,7 @@ public partial class MainWindow : Window
             foreach (var id in decision.WorkingRuleIds.Where(id => _workingRules.Any(rule => rule.Id == id)))
                 if (!_schemaQueueRuleIds.Contains(id, StringComparer.Ordinal)) _schemaQueueRuleIds.Add(id);
             await LoadDevelopmentPlansAsync(_project.Id);
-            WorkspaceTabs.SelectedIndex = 2;
+            WorkspaceTabs.SelectedItem = SchemaTab;
             RefreshSchemaView(preserveStatus: true);
             SchemaStatusText.Text = $"Queued {decision.WorkingRuleIds.Count} Incorporated Working Rule(s) From Expansion '{request.Title}'. Review The Queue, Then Build Structures From Queue.";
             return true;
@@ -2404,7 +2404,7 @@ public partial class MainWindow : Window
                     _schemaProposal = candidate;
                     _schemaTransitionReview = null;
                     RefreshSchemaView();
-                    WorkspaceTabs.SelectedIndex = 2;
+                    WorkspaceTabs.SelectedItem = SchemaTab;
                     SchemaStatusText.Text = "Schema Structure Is Unchanged. Review Updated Proposal, Then Activate The Compatible Rule Context Before Publishing.";
                     DevelopmentPlanStatusText.Text = "No Schema Change Decision Saved. Updated Rule Context Is Prepared For Review In Schema; Nothing Is Activated Yet.";
                 }
@@ -2451,7 +2451,7 @@ public partial class MainWindow : Window
             var progress = _expansionProgress.FirstOrDefault(item => item.RequestId == request.Id);
             if (progress?.Stage is ExpansionProgressStage.WorkingRulesIncorporated or ExpansionProgressStage.SchemaWorkRequested or ExpansionProgressStage.SchemaProposalReady or ExpansionProgressStage.SchemaActivated or ExpansionProgressStage.NoSchemaChangeRequired)
             {
-                WorkspaceTabs.SelectedIndex = 1;
+                WorkspaceTabs.SelectedItem = RulesTab;
                 var firstRule = progress.WorkingRuleIds.FirstOrDefault();
                 WorkingRuleList.SelectedIndex = firstRule is null ? -1 : _workingRules.FindIndex(item => item.Id == firstRule);
                 WorkingRulesStatusText.Text = $"Expansion '{request.Title}' Is Incorporated In Working Rule Set Revision {progress.WorkingRuleSetRevision}.";
@@ -2460,7 +2460,7 @@ public partial class MainWindow : Window
             else
             {
                 SourceNotesList.SelectedIndex = _project.SourceNotes.ToList().FindIndex(item => item.Id == request.SourceNoteId);
-                WorkspaceTabs.SelectedIndex = 0;
+                WorkspaceTabs.SelectedItem = SourcesTab;
                 ShowSelectedSource();
                 StatusText.Text = progress?.Stage switch
                 {
@@ -3453,7 +3453,7 @@ public partial class MainWindow : Window
                 var draft = EvaluationAssistanceService.BuildApprovedSchemaChangeDraft(proposal, approval);
                 SchemaChangeTitleText.Text = draft.Title;
                 SchemaChangeRuleText.Text = draft.RuleText;
-                WorkspaceTabs.SelectedIndex = 2;
+                WorkspaceTabs.SelectedItem = SchemaTab;
                 EvaluationAssistanceStatusText.Text = "Opened The Approved Mechanical Draft In Schema. The Existing Schema Review And Activation Steps Still Apply.";
                 return;
             }
@@ -4426,7 +4426,7 @@ public partial class MainWindow : Window
 
     private void OpenSchemaWorkspace_Click(object? sender, RoutedEventArgs e)
     {
-        WorkspaceTabs.SelectedIndex = 2;
+        WorkspaceTabs.SelectedItem = SchemaTab;
     }
 
     private async void RefreshGameDataWorkspace_Click(object? sender, RoutedEventArgs e)
@@ -4473,7 +4473,7 @@ public partial class MainWindow : Window
 
     private void GenerateSelectedGameDataType_Click(object? sender, RoutedEventArgs e)
     {
-        WorkspaceTabs.SelectedIndex = 4;
+        WorkspaceTabs.SelectedItem = ContentReviewTab;
     }
 
     private void GameDataTypeSearch_TextChanged(object? sender, TextChangedEventArgs e)
