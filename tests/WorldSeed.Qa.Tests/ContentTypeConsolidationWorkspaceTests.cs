@@ -6,12 +6,92 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using WorldSeed.App;
 using WorldSeed.GameData;
+using WorldSeed.LlmIntegration;
 
 namespace WorldSeed.Qa.Tests;
 
 public class ContentTypeConsolidationWorkspaceTests
 {
     private static JsonObject Schema() => JsonNode.Parse("""{"entityTypes":[{"metadata":{"id":"scene","name":"Scene"}},{"metadata":{"id":"scenePrompt","name":"Scene Prompt"}},{"metadata":{"id":"sceneOutcome","name":"Scene Outcome"}}]}""")!.AsObject();
+
+    [AvaloniaFact]
+    public async Task Manual_filter_keeps_hidden_selections_target_and_picker_width()
+    {
+        var handler = new PreviewApi();
+        using var api = new HttpClient(handler) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = new ContentTypeConsolidationWindow("project", Schema(), api);
+        try
+        {
+            var target = window.FindControl<ComboBox>("MergeTargetList")!;
+            var source = window.FindControl<ListBox>("MergeSourceList")!;
+            target.SelectedIndex = 0;
+            var originalTarget = target.SelectedItem;
+            var width = target.Width;
+            source.SelectedItems!.Add(source.Items[1]);
+            window.FindControl<TextBox>("MergeTypeFilterText")!.Text = "Prompt";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Single(source.Items);
+            source.SelectedItems!.Add(source.Items[0]);
+            Assert.Same(originalTarget, target.SelectedItem);
+            Assert.Contains("2 Selected", window.FindControl<TextBlock>("MergeSourceSelectionText")!.Text);
+            window.FindControl<TextBox>("MergeTypeFilterText")!.Text = "";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, source.SelectedItems!.Count);
+            Assert.Equal(width, target.Width);
+            Assert.Equal(width, source.Width);
+            window.FindControl<Button>("AddManualMergeGroupButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.True(await window.PreviewAsync());
+            Assert.Equal(2, Assert.Single(handler.Previewed!.Groups).SourceTypeIds.Count);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task Model_suggestions_are_unchecked_reasoned_and_do_not_write_to_api()
+    {
+        var handler = new PreviewApi();
+        using var api = new HttpClient(handler) { BaseAddress = new Uri("http://qa.invalid/") };
+        var model = new ReviewModel();
+        var window = new ContentTypeConsolidationWindow("project", Schema(), api, model);
+        try
+        {
+            Assert.True(await window.ReviewTypesAsync());
+            Assert.Single(model.Requests);
+            Assert.Equal(0, handler.Calls);
+            var suggestion = Assert.Single(window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>());
+            Assert.False(suggestion.IsChecked);
+            Assert.Contains("Related scenes", ((TextBlock)suggestion.Content!).Text);
+            Assert.False(window.FindControl<Button>("ApplyConsolidationButton")!.IsEnabled);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task Model_review_keeps_selected_groups_and_can_be_stopped_without_losing_existing_suggestions()
+    {
+        var handler = new PreviewApi();
+        using var api = new HttpClient(handler) { BaseAddress = new Uri("http://qa.invalid/") };
+        var model = new ReviewModel { Block = true };
+        var window = new ContentTypeConsolidationWindow("project", Schema(), api, model);
+        try
+        {
+            var original = Assert.Single(window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>());
+            original.IsChecked = true;
+            Assert.True(await window.ReviewTypesAsync()); // All types reserved: no model call.
+            Assert.Empty(model.Requests);
+            Assert.True(original.IsChecked);
+            original.IsChecked = false;
+            var pending = window.ReviewTypesAsync();
+            await model.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.FindControl<Button>("CancelConsolidationButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(await pending);
+            Assert.Same(original, Assert.Single(window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>()));
+            Assert.Contains("Stopped", window.FindControl<TextBlock>("ConsolidationStatusText")!.Text);
+            Assert.True(window.FindControl<Button>("ReviewContentTypesButton")!.IsEnabled);
+            Assert.Equal(0, handler.Calls);
+        }
+        finally { window.Close(); }
+    }
 
     [AvaloniaFact]
     public async Task Consolidation_requires_selection_and_preview_and_sends_the_reviewed_fingerprint()
@@ -125,5 +205,18 @@ public class ContentTypeConsolidationWorkspaceTests
     private sealed class NoRequests : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => throw new InvalidOperationException("No Service Calls Expected.");
+    }
+    private sealed class ReviewModel : ILanguageModelClient
+    {
+        public bool Block;
+        public List<LlmChatRequest> Requests { get; } = [];
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<LlmChatResponse> CompleteAsync(LlmChatRequest request, CancellationToken token = default)
+        {
+            Requests.Add(request);
+            Started.TrySetResult();
+            if (Block) await Task.Delay(Timeout.Infinite, token);
+            return new LlmChatResponse("""{"groups":[{"target":"t001","sources":["t002","t003"],"familyName":"Scenes","reason":"Related scenes share a family."}]}""", "test", null);
+        }
     }
 }

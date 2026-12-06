@@ -199,7 +199,7 @@ public partial class MainWindow : Window
     private void InactivityTimer_Tick(object? sender, EventArgs e)
     {
         if (_isPreparingWorkingRules || _buildingGameStructures || _processingSchemaQueue) { RegisterInteraction(); return; }
-        if (_settingsDialogOpen || _settings.IdleTimeoutMinutes == 0) return;
+        if (_settingsDialogOpen || _consolidationDialogOpen || _settings.IdleTimeoutMinutes == 0) return;
         var timeout = TimeSpan.FromMinutes(_settings.IdleTimeoutMinutes);
         if (DateTimeOffset.UtcNow - _lastInteractionAt < timeout) return;
         _inactivityTimer.Stop();

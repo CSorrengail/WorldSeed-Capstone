@@ -5,6 +5,8 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using WorldSeed.GameData;
+using Avalonia;
+using WorldSeed.LlmIntegration;
 
 namespace WorldSeed.App;
 
@@ -15,30 +17,54 @@ public partial class ContentTypeConsolidationWindow : Window
     private string _projectId = "";
     private ContentTypeConsolidationPreview? _preview;
     private bool _busy;
+    private bool _filtering;
+    private TypeItem[] _types = [];
+    private readonly HashSet<string> _selectedSourceIds = new(StringComparer.Ordinal);
+    private readonly HashSet<CheckBox> _manualGroups = [];
+    private ILanguageModelClient? _reviewModel;
+    private JsonObject _schema = new();
+    private CancellationTokenSource? _reviewCancellation;
     public bool WasApplied { get; private set; }
-    public ContentTypeConsolidationWindow() { InitializeComponent(); Closing += (_, e) => { if (_busy) e.Cancel = true; }; }
+    public ContentTypeConsolidationWindow() { InitializeComponent(); Closing += (_, e) => { if (_busy) { e.Cancel = true; _reviewCancellation?.Cancel(); } }; }
 
-    public ContentTypeConsolidationWindow(string projectId, JsonObject schema, HttpClient api) : this()
+    public ContentTypeConsolidationWindow(string projectId, JsonObject schema, HttpClient api, ILanguageModelClient? reviewModel = null) : this()
     {
         _projectId = projectId;
         _api = api;
-        var types = (schema["entityTypes"] as JsonArray ?? []).OfType<JsonObject>()
+        _schema = (JsonObject)schema.DeepClone();
+        _reviewModel = reviewModel;
+        ReviewContentTypesButton.IsEnabled = reviewModel is not null;
+        ToolTip.SetTip(ReviewContentTypesButton, reviewModel is null ? "Select A Local Model In Sources Before Opening This Window." : "Ask The Selected Local Model To Suggest Families By Meaning. Nothing Is Merged Automatically.");
+        _types = (schema["entityTypes"] as JsonArray ?? []).OfType<JsonObject>()
             .Select(type => new TypeItem(type["metadata"]?["id"]?.GetValue<string>() ?? type["id"]!.GetValue<string>(),
                 type["metadata"]?["name"]?.GetValue<string>() ?? type["name"]?.GetValue<string>() ?? type["metadata"]?["id"]!.GetValue<string>() ?? type["id"]!.GetValue<string>()))
             .OrderBy(type => type.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-        MergeTargetList.ItemsSource = types;
-        MergeSourceList.ItemsSource = types;
-        foreach (var group in ContentTypeConsolidationService.Suggest(schema)) AddGroup(group, types, false);
+        MergeTargetList.ItemsSource = _types;
+        MergeSourceList.ItemsSource = _types;
+        var longest = 0.0;
+        foreach (var type in _types)
+        {
+            var label = new TextBlock { Text = type.Name, FontFamily = MergeTargetList.FontFamily, FontSize = MergeTargetList.FontSize };
+            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            longest = Math.Max(longest, label.DesiredSize.Width);
+        }
+        var pickerWidth = Math.Max(360, longest + 80);
+        MergeTargetList.Width = MergeSourceList.Width = pickerWidth;
+        ManualMergeExpander.Width = pickerWidth;
+        MinWidth = Math.Max(MinWidth, pickerWidth + 70);
+        Width = Math.Max(Width, MinWidth);
+        foreach (var group in ContentTypeConsolidationService.Suggest(schema)) AddGroup(group, _types, false);
         if (_groups.Count == 0) ConsolidationStatusText.Text = "No Name-Based Suggestions. Use Choose A Different Group To Select Related Types.";
     }
 
-    private void AddGroup(ContentTypeMergeGroup group, IReadOnlyList<TypeItem> types, bool selected)
+    private void AddGroup(ContentTypeMergeGroup group, IReadOnlyList<TypeItem> types, bool selected, bool manual = false, string? reason = null)
     {
         string Label(string id) => types.First(type => type.Id == id).Name;
         var check = new CheckBox { Tag = group, IsChecked = selected,
-            Content = new TextBlock { Text = $"Use {group.TargetName ?? Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}", TextWrapping = TextWrapping.Wrap } };
+            Content = new TextBlock { Text = $"Use {group.TargetName ?? Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}" + (reason is null ? "" : "\n" + reason), TextWrapping = TextWrapping.Wrap } };
         check.IsCheckedChanged += (_, _) => InvalidatePreview();
         _groups.Add(check);
+        if (manual) _manualGroups.Add(check);
         MergeGroupsPanel.Children.Add(check);
         InvalidatePreview();
     }
@@ -48,17 +74,57 @@ public partial class ContentTypeConsolidationWindow : Window
         ApplyConsolidationButton.IsEnabled = false;
         ConsolidationPreviewText.Text = "Selection Changed. Preview Again Before Applying.";
     }
-    private void SelectAll_Click(object? sender, RoutedEventArgs e) { foreach (var check in _groups) check.IsChecked = true; }
+    private void SelectAll_Click(object? sender, RoutedEventArgs e)
+    {
+        var used = SelectedGroups().SelectMany(group => group.SourceTypeIds.Append(group.TargetTypeId)).ToHashSet(StringComparer.Ordinal);
+        foreach (var check in _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check)))
+        {
+            var group = (ContentTypeMergeGroup)check.Tag!;
+            var ids = group.SourceTypeIds.Append(group.TargetTypeId).ToArray();
+            if (ids.Any(used.Contains)) continue;
+            check.IsChecked = true;
+            used.UnionWith(ids);
+        }
+    }
+    private void MergeFilter_TextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (MergeSourceList is null || MergeTargetList is null) return;
+        var search = MergeTypeFilterText.Text?.Trim() ?? "";
+        var target = MergeTargetList.SelectedItem as TypeItem;
+        var visible = _types.Where(type => type.Name.Contains(search, StringComparison.OrdinalIgnoreCase) || type.Id.Contains(search, StringComparison.OrdinalIgnoreCase)).ToArray();
+        _filtering = true;
+        try
+        {
+            MergeTargetList.ItemsSource = target is not null && !visible.Contains(target) ? visible.Prepend(target).ToArray() : visible;
+            MergeTargetList.SelectedItem = target;
+            MergeSourceList.ItemsSource = visible;
+            MergeSourceList.SelectedItems!.Clear();
+            foreach (var type in visible.Where(type => _selectedSourceIds.Contains(type.Id))) MergeSourceList.SelectedItems!.Add(type);
+        }
+        finally { _filtering = false; }
+        UpdateSelectionCount();
+    }
+    private void MergeSources_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_filtering) return;
+        foreach (var type in e.RemovedItems.OfType<TypeItem>()) _selectedSourceIds.Remove(type.Id);
+        foreach (var type in e.AddedItems.OfType<TypeItem>()) _selectedSourceIds.Add(type.Id);
+        UpdateSelectionCount();
+    }
+    private void UpdateSelectionCount() => MergeSourceSelectionText.Text = $"{_selectedSourceIds.Count} Selected — Selections Are Kept Across Filters.";
     private void AddGroup_Click(object? sender, RoutedEventArgs e)
     {
         if (MergeTargetList.SelectedItem is not TypeItem target) { ConsolidationStatusText.Text = "Choose The Content Type To Keep."; return; }
-        var sources = MergeSourceList.SelectedItems?.OfType<TypeItem>().Where(type => type.Id != target.Id).Select(type => type.Id).ToArray() ?? [];
+        var sources = _types.Where(type => type.Id != target.Id && _selectedSourceIds.Contains(type.Id)).Select(type => type.Id).ToArray();
         if (sources.Length == 0) { ConsolidationStatusText.Text = "Select At Least One Other Type To Combine."; return; }
         var ids = sources.Append(target.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var check in _groups)
             if (check.Tag is ContentTypeMergeGroup group && group.SourceTypeIds.Append(group.TargetTypeId).Any(ids.Contains)) check.IsChecked = false;
-        AddGroup(new(target.Id, sources, string.IsNullOrWhiteSpace(MergeFamilyNameText.Text) ? null : MergeFamilyNameText.Text.Trim()), MergeTargetList.Items.Cast<TypeItem>().ToArray(), true);
+        AddGroup(new(target.Id, sources, string.IsNullOrWhiteSpace(MergeFamilyNameText.Text) ? null : MergeFamilyNameText.Text.Trim()), _types, true, manual: true);
         MergeFamilyNameText.Text = string.Empty;
+        _selectedSourceIds.Clear();
+        MergeSourceList.SelectedItems!.Clear();
+        UpdateSelectionCount();
     }
     private IReadOnlyList<ContentTypeMergeGroup> SelectedGroups() => _groups.Where(check => check.IsChecked == true).Select(check => (ContentTypeMergeGroup)check.Tag!).ToArray();
     private void SetBusy(bool busy)
@@ -67,9 +133,46 @@ public partial class ContentTypeConsolidationWindow : Window
         MergeGroupsPanel.IsEnabled = !busy;
         MergeTargetList.IsEnabled = MergeSourceList.IsEnabled = AddManualMergeGroupButton.IsEnabled = SelectSuggestedGroupsButton.IsEnabled = !busy;
         MergeFamilyNameText.IsEnabled = !busy;
+        MergeTypeFilterText.IsEnabled = !busy;
         PreviewConsolidationButton.IsEnabled = CancelConsolidationButton.IsEnabled = !busy;
         ApplyConsolidationButton.IsEnabled = !busy && _preview is not null;
+        ReviewContentTypesButton.IsEnabled = !busy && _reviewModel is not null;
     }
+    internal async Task<bool> ReviewTypesAsync()
+    {
+        if (_busy || _reviewModel is null) return false;
+        var reserved = SelectedGroups();
+        InvalidatePreview();
+        using var cancellation = new CancellationTokenSource();
+        _reviewCancellation = cancellation;
+        SetBusy(true);
+        CancelConsolidationButton.IsEnabled = true;
+        CancelConsolidationButton.Content = "Stop Model Review";
+        ConsolidationStatusText.Text = "The Local Model Is Reviewing Type Names And Field Summaries. Existing Selected Groups Are Kept. Nothing Will Be Merged Automatically.";
+        try
+        {
+            var suggestions = await new ContentTypeConsolidationSuggestionService(_reviewModel).SuggestAsync(_schema, reserved, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (suggestions.Count > 0)
+            {
+                foreach (var check in _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check)).ToArray())
+                { _groups.Remove(check); MergeGroupsPanel.Children.Remove(check); }
+                foreach (var suggestion in suggestions) AddGroup(suggestion.Group, _types, false, reason: suggestion.Reason);
+            }
+            ConsolidationStatusText.Text = $"Added {suggestions.Count} Model Suggestions. Review Their Meaning, Select The Groups You Want, Then Preview Changes. Unassigned Types Stay Separate.";
+            return true;
+        }
+        catch (OperationCanceledException) { ConsolidationStatusText.Text = "Model Review Stopped. Existing Suggestions And Selections Are Kept."; return false; }
+        catch (ContentTypeSuggestionException ex)
+        {
+            ConsolidationStatusText.Text = ex.Message;
+            ConsolidationPreviewText.Text = "Raw Model Output (For Diagnosis):\n" + ex.RawOutput;
+            return false;
+        }
+        catch (Exception ex) { ConsolidationStatusText.Text = "Model Review Failed: " + ex.Message + " Existing Groups Are Kept."; return false; }
+        finally { _reviewCancellation = null; CancelConsolidationButton.Content = "Cancel"; SetBusy(false); }
+    }
+    private async void ReviewTypes_Click(object? sender, RoutedEventArgs e) => await ReviewTypesAsync();
     private async Task<ContentTypeConsolidationPreview> SendAsync(string operation, ContentTypeConsolidationRequest request)
     {
         using var response = await _api.PostAsJsonAsync($"api/projects/{Uri.EscapeDataString(_projectId)}/content-type-consolidation/{operation}", request);
@@ -113,6 +216,6 @@ public partial class ContentTypeConsolidationWindow : Window
     }
     private async void Preview_Click(object? sender, RoutedEventArgs e) => await PreviewAsync();
     private async void Apply_Click(object? sender, RoutedEventArgs e) { if (await ApplyAsync()) Close(true); }
-    private void Cancel_Click(object? sender, RoutedEventArgs e) => Close(false);
+    private void Cancel_Click(object? sender, RoutedEventArgs e) { if (_reviewCancellation is not null) { _reviewCancellation.Cancel(); return; } Close(false); }
     private sealed record TypeItem(string Id, string Name) { public override string ToString() => Name; }
 }
