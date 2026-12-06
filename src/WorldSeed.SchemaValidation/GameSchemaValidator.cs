@@ -17,6 +17,13 @@ public sealed class GameSchemaValidator
         var entityTypes = RequireArray(root, "entityTypes", "$", result);
 
         var entityIds = CollectDefinitionIds(entityTypes, "$.entityTypes", result);
+        var retiredTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entity in entityTypes?.OfType<JsonObject>() ?? [])
+            foreach (var retired in GetStringArray(entity["metadata"] as JsonObject ?? new JsonObject(), "mergedContentTypeIds"))
+            {
+                if (entityIds.Contains(retired)) result.Add("$.entityTypes", $"Content type '{retired}' was consolidated. Extend its surviving type instead of recreating it.");
+                if (!retiredTypes.Add(retired)) result.Add("$.entityTypes", $"Consolidated type '{retired}' cannot belong to multiple surviving types.");
+            }
         var valueTypeIds = CollectDefinitionIds(GetArray(root, "valueTypes"), "$.valueTypes", result);
         var fragmentsArray = GetArray(root, "schemaFragments");
         var fragmentIds = CollectDefinitionIds(fragmentsArray, "$.schemaFragments", result);

@@ -19,6 +19,10 @@ internal static class SchemaPromptContext
             .Where(item => item.Id.Length > 0).ToArray();
         foreach (var collection in Collections)
             index[collection] = new JsonArray(definitions.Where(item => item.Collection == collection).Select(item => (JsonNode?)JsonValue.Create(item.Id)).ToArray());
+        var merged = new JsonObject();
+        foreach (var item in definitions.Where(item => item.Collection == "entityTypes" && item.Definition["metadata"]?["mergedContentTypeIds"] is JsonArray))
+            merged[item.Id] = item.Definition["metadata"]!["mergedContentTypeIds"]!.DeepClone();
+        if (merged.Count > 0) index["mergedContentTypeIds"] = merged;
         if (schema.ToJsonString().Length + index.ToJsonString().Length <= MaximumCharacters) return ((JsonObject)schema.DeepClone(), index);
 
         var result = new JsonObject();
@@ -29,7 +33,7 @@ internal static class SchemaPromptContext
         var terms = Tokens(selectedText);
         var byId = definitions.GroupBy(item => item.Id, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var included = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var seed in definitions.Select(item => (Item: item, Score: Tokens(item.Id + " " + (item.Definition["metadata"]?["name"] ?? item.Definition["name"])?.ToString()).Count(terms.Contains)))
+        foreach (var seed in definitions.Select(item => (Item: item, Score: Tokens(item.Id + " " + (item.Definition["metadata"]?["name"] ?? item.Definition["name"])?.ToString() + " " + item.Definition["metadata"]?["mergedContentTypeIds"]?.ToJsonString()).Count(terms.Contains)))
                      .Where(item => item.Score > 0).OrderByDescending(item => item.Score))
         {
             var closure = new HashSet<string>(StringComparer.Ordinal);

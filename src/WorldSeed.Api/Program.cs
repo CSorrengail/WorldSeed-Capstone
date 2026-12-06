@@ -8,6 +8,7 @@ using WorldSeed.Publication;
 using WorldSeed.ProjectPlanning;
 using WorldSeed.SchemaTranslation;
 using WorldSeed.WorkingRules;
+using WorldSeed.Api;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("WorldSeed")
@@ -86,6 +87,8 @@ app.MapGet("/health", async (MongoDesignProjectStore store, CancellationToken ca
 });
 
 var projects = app.MapGroup("/api/projects");
+projects.AddEndpointFilter<ProjectMutationFilter>();
+projects.MapContentTypeConsolidation();
 projects.MapGet("/", async (IDesignProjectStore store, CancellationToken cancellationToken) => Results.Ok(await store.ListAsync(cancellationToken)));
 projects.MapGet("/{projectId}", async (string projectId, IDesignProjectStore store, CancellationToken cancellationToken) =>
 {

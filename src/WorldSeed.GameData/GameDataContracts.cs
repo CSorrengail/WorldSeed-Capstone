@@ -56,7 +56,8 @@ public enum SchemaTransitionKind
     NoChanges,
     Compatible,
     RequiresDataWork,
-    Unsupported
+    Unsupported,
+    ContentTypeConsolidation
 }
 
 public sealed record SchemaTransitionReview(
@@ -83,7 +84,8 @@ public sealed record SchemaTransitionRecord(
     string? PreviousGameDataJson,
     string ResultSchemaJson,
     string ResultGameDataJson,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    ContentTypeConsolidationAudit? Consolidation = null);
 
 public interface ISchemaTransitionStore
 {

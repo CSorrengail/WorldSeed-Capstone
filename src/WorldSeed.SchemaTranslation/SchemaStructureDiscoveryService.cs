@@ -19,6 +19,7 @@ public sealed class SchemaStructureDiscoveryService
     private const string SystemPrompt = """
         You organize Working Rules into small game-schema building jobs. Return JSON only.
         A content type is a kind of game content with individual entries, such as a weapon, skill, location, faction, or any game-specific equivalent. A category/value type is not a content type by itself.
+        Keep variants, traits and categories within their existing shared content family. mergedContentTypeIds names retired variants consolidated by the designer: reuse the surviving id, never propose a retired variant as a new content type.
         Return exactly {"plans":[...]}. Each plan has id, name, kind, workingRuleIds, and rationale. kind is either "contentType" or "relationship".
         A contentType plan must use one to three supplied workingRuleIds that collectively describe a reusable kind of content. A relationship plan must use one to three supplied workingRuleIds and include fromContentTypeId and toContentTypeId. Only propose a relationship when the supplied rules directly support it; do not infer vague associations.
         Return at most four plans. Do not create plans for categories alone or document disclaimers, attribution, interpretation guidance, or design goals that need no fields. Do not repeat existing content types unless a supplied rule supports adding a genuinely new member; then reuse the existing type ID and name. Do not invent rule ids. Keep rationales under twenty words.
@@ -143,7 +144,8 @@ public sealed class SchemaStructureDiscoveryService
     private static object DefinitionSummary(JsonObject definition) => new
     {
         id = Optional(definition["metadata"] as JsonObject ?? definition, "id"),
-        name = Optional(definition["metadata"] as JsonObject ?? definition, "name")
+        name = Optional(definition["metadata"] as JsonObject ?? definition, "name"),
+        mergedContentTypeIds = definition["metadata"]?["mergedContentTypeIds"]?.DeepClone()
     };
 
     private static string Truncate(string text, int maximum) => text.Length <= maximum ? text : text[..maximum] + "…";
