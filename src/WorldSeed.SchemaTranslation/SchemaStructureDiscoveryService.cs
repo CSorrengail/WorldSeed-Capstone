@@ -20,6 +20,7 @@ public sealed class SchemaStructureDiscoveryService
         You organize Working Rules into small game-schema building jobs. Return JSON only.
         A content type is a kind of game content with individual entries, such as a weapon, skill, location, faction, or any game-specific equivalent. A category/value type is not a content type by itself.
         Keep variants, traits and categories within their existing shared content family. mergedContentTypeIds names retired variants consolidated by the designer: reuse the surviving id, never propose a retired variant as a new content type.
+        existingSchema is focused context. existingSchemaReferenceIndex.isPartial:true means the catalog is incomplete: absence is NOT evidence that a concept is new. Reuse supplied types and consolidated aliases; do not duplicate a family merely because its complete definition is omitted. The full saved schema is still checked during translation.
         Return exactly {"plans":[...]}. Each plan has id, name, kind, workingRuleIds, and rationale. kind is either "contentType" or "relationship".
         A contentType plan must use one to three supplied workingRuleIds that collectively describe a reusable kind of content. A relationship plan must use one to three supplied workingRuleIds and include fromContentTypeId and toContentTypeId. Only propose a relationship when the supplied rules directly support it; do not infer vague associations.
         Return at most four plans. Do not create plans for categories alone or document disclaimers, attribution, interpretation guidance, or design goals that need no fields. Do not repeat existing content types unless a supplied rule supports adding a genuinely new member; then reuse the existing type ID and name. Do not invent rule ids. Keep rationales under twenty words.
@@ -154,10 +155,12 @@ public sealed class SchemaStructureDiscoveryService
 
     private static IReadOnlyList<SchemaStructurePlan> MergePlans(IEnumerable<SchemaStructurePlan> plans)
     {
-        var merged = new Dictionary<(SchemaStructurePlanKind Kind, string Name), SchemaStructurePlan>();
+        var merged = new Dictionary<(SchemaStructurePlanKind Kind, string Name, string? From, string? To), SchemaStructurePlan>();
         foreach (var plan in plans)
         {
-            var key = (plan.Kind, ComparableName(plan.Name));
+            var key = (plan.Kind, ComparableName(plan.Name),
+                plan.Kind == SchemaStructurePlanKind.Relationship ? plan.FromContentTypeId : null,
+                plan.Kind == SchemaStructurePlanKind.Relationship ? plan.ToContentTypeId : null);
             if (!merged.TryGetValue(key, out var previous))
             {
                 merged[key] = plan;

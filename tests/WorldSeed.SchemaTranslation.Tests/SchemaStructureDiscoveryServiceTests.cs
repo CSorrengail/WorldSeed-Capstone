@@ -124,7 +124,19 @@ public sealed class SchemaStructureDiscoveryServiceTests
         Assert.NotNull(client.Request!.ResponseSchema);
         Assert.Contains("r1", client.Request.ResponseSchema.ToJsonString());
         Assert.Contains("isPartial", client.Request.Messages[1].Content);
+        Assert.Contains("absence is NOT evidence", client.Request.Messages[0].Content);
         Assert.True(client.Request.Messages[1].Content.Length < 7000);
+    }
+
+    [Fact]
+    public async Task Same_named_relationships_with_different_endpoints_are_not_merged()
+    {
+        var client = new FakeModel("""{"plans":[{"id":"link1","name":"Belongs To","kind":"relationship","workingRuleIds":["r1"],"fromContentTypeId":"place","toContentTypeId":"region"},{"id":"link2","name":"Belongs To","kind":"relationship","workingRuleIds":["r2"],"fromContentTypeId":"person","toContentTypeId":"faction"},{"id":"link3","name":"Belongs To","kind":"relationship","workingRuleIds":["r3"],"fromContentTypeId":"place","toContentTypeId":"region"}]}""");
+        var result = await new SchemaStructureDiscoveryService(client).DiscoverAsync(
+            RuleSet(Enumerable.Range(1, 3).Select(i => Rule("r" + i, "Membership", "A directly supported membership.")).ToArray()), null);
+        Assert.Equal(2, result.Count);
+        Assert.Equal(new[] { "r1", "r3" }, Assert.Single(result, plan => plan.FromContentTypeId == "place").WorkingRuleIds);
+        Assert.Equal(new[] { "r2" }, Assert.Single(result, plan => plan.FromContentTypeId == "person").WorkingRuleIds);
     }
 
     private sealed class Replies(params string?[] replies) : ILanguageModelClient
