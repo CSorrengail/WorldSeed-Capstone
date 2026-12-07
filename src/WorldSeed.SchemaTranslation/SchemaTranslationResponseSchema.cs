@@ -133,6 +133,22 @@ public static class SchemaTranslationResponseSchema
         outcomes["maxItems"] = allowedWorkingRuleIds.Count;
         outcomes["items"]!["properties"]!["workingRuleId"]!["enum"] = new JsonArray(allowedWorkingRuleIds.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
         outcomes["items"]!["properties"]!["disposition"]!["enum"] = new JsonArray(SchemaRuleAccounting.Dispositions.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+        // Encode the disposition/ID invariant in the generation grammar, not just
+        // in the validator after the model has already spent its response budget.
+        var outcomeShape = (JsonObject)outcomes["items"]!.DeepClone();
+        JsonObject OutcomeBranch(string[] dispositions, bool structural)
+        {
+            var branch = (JsonObject)outcomeShape.DeepClone();
+            branch["properties"]!["disposition"]!["enum"] = new JsonArray(dispositions.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+            branch["properties"]!["definitionIds"]!["minItems"] = structural ? 1 : 0;
+            branch["properties"]!["definitionIds"]!["maxItems"] = structural ? 3 : 0;
+            return branch;
+        }
+        outcomes["items"] = new JsonObject { ["oneOf"] = new JsonArray(
+            OutcomeBranch(["create", "extend", "alreadyRepresented"], true),
+            OutcomeBranch(["retainAsText", "excludeFromMechanics", "needsClarification"], false)) };
+        schema["$defs"]!["metadata"]!["properties"]!["description"]!["maxLength"] = 240;
+        schema["properties"]!["proposal"]!["properties"]!["summary"]!["maxLength"] = 240;
         schema["properties"]!["outcomes"] = outcomes.DeepClone();
         schema["properties"]!["proposal"]!["properties"]!["outcomes"] = outcomes.DeepClone();
         schema["properties"]!["proposal"]!["required"]!.AsArray().Add("outcomes");

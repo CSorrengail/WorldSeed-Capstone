@@ -10,7 +10,7 @@ internal static class SchemaPromptContext
     private static readonly string[] Collections = ["entityTypes", "valueTypes", "relationships", "rules", "procedures", "validations", "schemaFragments"];
     private static readonly HashSet<string> StopWords = new("a an the and or of to in on is are be by for with from this that has have as at it if".Split(' '), StringComparer.OrdinalIgnoreCase);
 
-    public static (JsonObject? Schema, JsonObject Index) Create(JsonObject? schema, string selectedText)
+    public static (JsonObject? Schema, JsonObject Index) Create(JsonObject? schema, string selectedText, IReadOnlySet<string>? preferredIds = null)
     {
         var index = new JsonObject();
         if (schema is null) return (null, index);
@@ -30,7 +30,8 @@ internal static class SchemaPromptContext
         foreach (var collection in Collections) result[collection] = new JsonArray();
         var terms = Tokens(selectedText);
         var ranked = definitions.Select(item => (Item: item, Score: Tokens(item.Id + " " + (item.Definition["metadata"]?["name"] ?? item.Definition["name"])?.ToString() + " " + item.Definition["metadata"]?["mergedContentTypeIds"]?.ToJsonString()).Count(terms.Contains)))
-            .Where(item => item.Score > 0).OrderByDescending(item => item.Score).ToArray();
+            .Where(item => item.Score > 0 || preferredIds?.Contains(item.Item.Id) == true)
+            .OrderByDescending(item => preferredIds?.Contains(item.Item.Id) == true).ThenByDescending(item => item.Score).ToArray();
         // Keep the complete index on small projects. On large projects it must not crowd
         // every useful definition out of the prompt. The full schema remains the authority
         // for collision checks, references and merging; this is only a retrieval projection.

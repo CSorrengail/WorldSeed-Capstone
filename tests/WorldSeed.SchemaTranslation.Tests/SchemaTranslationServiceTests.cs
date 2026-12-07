@@ -8,6 +8,47 @@ namespace WorldSeed.SchemaTranslation.Tests;
 public class SchemaTranslationServiceTests
 {
     [Fact]
+    public void Output_grammar_couples_structural_dispositions_to_nonempty_definition_ids()
+    {
+        var schema = SchemaTranslationResponseSchema.Create(new HashSet<string> { "r1" });
+        var branches = ProposalBranch(schema)["properties"]!["proposal"]!["properties"]!["outcomes"]!["items"]!["oneOf"]!.AsArray();
+        Assert.Equal(2, branches.Count);
+        Assert.Equal(1, branches[0]!["properties"]!["definitionIds"]!["minItems"]!.GetValue<int>());
+        Assert.Equal(0, branches[1]!["properties"]!["definitionIds"]!["maxItems"]!.GetValue<int>());
+        Assert.Contains("alreadyRepresented", branches[0]!.ToJsonString());
+        Assert.DoesNotContain("alreadyRepresented", branches[1]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task Collision_retry_retrieves_the_saved_contract_before_requesting_correction()
+    {
+        var schema = new JsonObject { ["id"] = "game", ["name"] = "Game", ["version"] = "1",
+            ["entityTypes"] = new JsonArray(Enumerable.Range(1, 500).Select(i => (JsonNode?)new JsonObject
+            { ["metadata"] = new JsonObject { ["id"] = "catalogDefinition" + i, ["name"] = "Catalog Definition " + i }, ["properties"] = new JsonArray() }).ToArray()) };
+        schema["entityTypes"]!.AsArray().Add(JsonNode.Parse("""{"metadata":{"id":"equipment","name":"Equipment"},"properties":[]}"""));
+        var conflict = """{"action":"presentProposal","proposal":{"summary":"Equipment.","schema":{"id":"game","name":"Game","version":"1","entityTypes":[{"metadata":{"id":"equipment","name":"Equipment"},"properties":[{"metadata":{"id":"weight","name":"Weight"},"valueType":{"kind":"primitive","name":"integer"},"required":false,"nullable":true}]}]},"definitionSources":[{"definitionId":"equipment","workingRuleIds":["casting-adds-mark"]}],"outcomes":[{"workingRuleId":"casting-adds-mark","disposition":"create","reason":"New equipment.","definitionIds":["equipment"]}]}}""";
+        var reuse = """{"action":"recordOutcomes","outcomes":[{"workingRuleId":"casting-adds-mark","disposition":"alreadyRepresented","reason":"Uses saved equipment unchanged.","definitionIds":["equipment"]}]}""";
+        var client = new FakeModel(conflict, reuse);
+        var turn = await new SchemaTranslationService(client).TranslateAsync(new(CreateWorkingRuleSet(), schema));
+        Assert.Equal(SchemaTranslationAction.RecordOutcomes, turn.Action);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.DoesNotContain("equipment", client.Requests[0].Messages[1].Content);
+        Assert.Contains("equipment", JsonNode.Parse(client.Requests[1].Messages[1].Content)!["baseSchema"]!.ToJsonString());
+        Assert.Contains("omit it from schema/definitionSources", client.Requests[1].Messages.Last().Content);
+    }
+
+    [Fact]
+    public async Task Incomplete_reply_retry_has_more_output_room_and_minimal_delta_guidance()
+    {
+        var client = new FakeModel("{\"action\":\"presentProposal\",", GroundedQuestionResponse);
+        var result = await new SchemaTranslationService(client).TranslateAsync(new(CreateWorkingRuleSet()));
+        Assert.Equal(SchemaTranslationAction.AskClarifyingQuestion, result.Action);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Equal(5000, client.Requests[1].MaxOutputTokens);
+        Assert.Contains("without dropping supported game requirements", client.Requests[1].Messages.Last().Content);
+    }
+
+    [Fact]
     public async Task Oversized_catalog_uses_focused_context_with_dependencies_and_full_schema_validation()
     {
         var baseline = JsonNode.Parse("""{"id":"game","name":"Game","version":"1","entityTypes":[{"metadata":{"id":"lastingMark","name":"Lasting Mark","mergedContentTypeIds":["oldMark"]},"properties":[{"metadata":{"id":"value","name":"Value"},"valueType":{"kind":"definedValueType","valueTypeId":"markValue"},"required":false,"nullable":true}]}],"valueTypes":[{"metadata":{"id":"markValue","name":"Mark Value"},"kind":"alias","targetType":{"kind":"primitive","name":"integer"}}]}""")!.AsObject();

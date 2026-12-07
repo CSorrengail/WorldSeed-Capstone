@@ -59,6 +59,7 @@ public sealed class SchemaTranslationService
         if (string.IsNullOrWhiteSpace(request.WorkingRuleSet.Id) || request.WorkingRuleSet.Revision < 1) throw new ArgumentException("The Working Rule Set must have an id and revision.", nameof(request));
         var context = SchemaPromptContext.Create(request.BaseSchema,
             string.Join(" ", request.WorkingRuleSet.Rules.Select(rule => rule.Name + " " + rule.AuthoritativeText)) + " " + request.StructureGoal + " " + request.ChangeRequest?.Title + " " + request.ChangeRequest?.ProposedRule);
+        var selectedText = string.Join(" ", request.WorkingRuleSet.Rules.Select(rule => rule.Name + " " + rule.AuthoritativeText)) + " " + request.StructureGoal;
         var input = new
         {
             workingRuleSet = new
@@ -115,8 +116,21 @@ public sealed class SchemaTranslationService
             catch (SchemaTranslationFormatException exception) when (retryCount < MaxCorrectiveRetries)
             {
                 var detail = exception.Message.Length <= 1000 ? exception.Message : exception.Message[..1000];
-                var correction = RetryPrompt + "\nWorldSeed rejected the prior proposal for this reason: " + detail;
-                response = await _client.CompleteAsync(new LlmChatRequest([.. messages, new(LlmMessageRole.User, correction)], Temperature: 0.0, MaxOutputTokens: MaxOutputTokens, ResponseSchema: responseSchema), cancellationToken);
+                // A collision may name a saved definition omitted by the first focused
+                // projection. Retrieve its real contract on correction instead of asking
+                // the model to guess the same create/extend decision again.
+                var preferredIds = Regex.Matches(detail, "'([^']+)'").Select(match => match.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+                var retryContext = SchemaPromptContext.Create(request.BaseSchema, selectedText, preferredIds);
+                var retryInput = JsonSerializer.SerializeToNode(input, JsonOptions)!.AsObject();
+                retryInput["baseSchema"] = retryContext.Schema;
+                retryInput["baseSchemaReferenceIndex"] = retryContext.Index;
+                var correction = RetryPrompt + "\nWorldSeed rejected the prior proposal for this reason: " + detail
+                    + "\nFor an existing ID: use alreadyRepresented ONLY if unchanged and omit it from schema/definitionSources; use extend ONLY for additive new members with matching source mappings and definitionIds. Never use create for a saved ID. Each source mapping must agree with that rule's structural outcome. Return only new/additive members, not a copy of the saved catalog.";
+                var incomplete = exception.Message.Contains("before its JSON object was complete", StringComparison.OrdinalIgnoreCase);
+                if (incomplete) correction += "\nThe response was cut off. Keep metadata and explanations brief; do not restate saved definitions. Produce a complete minimal delta without dropping supported game requirements.";
+                response = await _client.CompleteAsync(new LlmChatRequest([new(LlmMessageRole.System, SystemPrompt),
+                    new(LlmMessageRole.User, retryInput.ToJsonString()), new(LlmMessageRole.User, TaskInstruction), new(LlmMessageRole.User, correction)],
+                    Temperature: 0.0, MaxOutputTokens: incomplete ? 5000 : MaxOutputTokens, ResponseSchema: responseSchema), cancellationToken);
             }
             catch (SchemaTranslationFormatException exception)
             {
