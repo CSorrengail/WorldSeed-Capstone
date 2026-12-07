@@ -8,6 +8,17 @@ namespace WorldSeed.Publication.Tests;
 public class PublicationPlacementTests
 {
     [Fact]
+    public async Task Native_section_slots_are_bounded_and_resolved_to_shared_titles()
+    {
+        var client = new PlacementModel { Indexed = true };
+        var result = await new PublicationPlacementService(client).OrganizeAsync(PublicationSourcebookTests.Snapshot(8), "Playing Together");
+        Assert.Equal(1, client.Calls);
+        Assert.Single(Assert.Single(result).Sections!);
+        Assert.Equal(4, client.LastRequest!.ResponseSchema!["properties"]!["sectionTitles"]!["properties"]!["c01"]!["maxItems"]!.GetValue<int>());
+        Assert.Equal("integer", client.LastRequest.ResponseSchema["properties"]!["assignments"]!["properties"]!["u01"]!["properties"]!["section"]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Semantic_placement_checkpoints_and_resumes_only_unfinished_bodies()
     {
         var snapshot = PublicationSourcebookTests.Snapshot(40);
@@ -63,15 +74,21 @@ public class PublicationPlacementTests
 
     private sealed class PlacementModel : ILanguageModelClient
     {
-        public int Calls; public bool FirstPartial; public List<int> Sizes = [];
+        public int Calls; public bool FirstPartial; public bool Indexed; public List<int> Sizes = []; public LlmChatRequest? LastRequest;
         public Task<LlmChatResponse> CompleteAsync(LlmChatRequest request, CancellationToken token = default)
         {
-            Calls++; var input = JsonNode.Parse(request.Messages[1].Content)!; var ids = input["units"]!.AsArray().Select(unit => unit!["id"]!.GetValue<string>()).ToArray();
+            Calls++; LastRequest = request; var input = JsonNode.Parse(request.Messages[1].Content)!; var ids = input["units"]!.AsArray().Select(unit => unit!["id"]!.GetValue<string>()).ToArray();
             Sizes.Add(ids.Length);
             var values = new JsonObject();
             foreach (var id in FirstPartial && Calls == 1 ? ids.Take(1) : ids)
                 values[id] = JsonSerializer.SerializeToNode(new { chapter = "c01", section = "Shared Procedure", reviewNote = "Check subject" });
-            return Task.FromResult(new LlmChatResponse(new JsonObject { ["assignments"] = values }.ToJsonString(), "fake", null));
+            var root = new JsonObject { ["assignments"] = values };
+            if (Indexed)
+            {
+                root["sectionTitles"] = new JsonObject { ["c01"] = new JsonArray("Shared Procedure") };
+                foreach (var value in values) value.Value!["section"] = 0;
+            }
+            return Task.FromResult(new LlmChatResponse(root.ToJsonString(), "fake", null));
         }
     }
 }

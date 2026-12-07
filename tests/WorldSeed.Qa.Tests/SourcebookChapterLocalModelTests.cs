@@ -25,11 +25,13 @@ public class SourcebookChapterLocalModelTests
         }).ToArray();
         var snapshot = new PublicationSnapshot("qa-snapshot", "qa-project", "QA Character Creation", "rules", 1, "schema", 1, "data", "hash", [], DateTimeOffset.UtcNow, "", "{}", units);
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
-        var client = new Capped(new OllamaChatClient(http, OllamaDefaults.CreateProfile("qa", "QA", modelName!) with { ContextWindowTokens = 16384 }));
+        var maximum = int.TryParse(Environment.GetEnvironmentVariable("WORLDSEED_SOURCEBOOK_CHAPTER_CAP"), out var cap) ? Math.Clamp(cap, 1, 6) : 6;
+        var client = new Capped(new OllamaChatClient(http, OllamaDefaults.CreateProfile("qa", "QA", modelName!) with { ContextWindowTokens = 16384 }), maximum);
         var chapters = await new PublicationPlacementService(client).OrganizeAsync(snapshot, "Character Creation", cancellationToken: token);
         var targets = PublicationSourcebookService.Targets(snapshot, chapters);
         var directory = Environment.GetEnvironmentVariable("WORLDSEED_SOURCEBOOK_CHAPTER_EVIDENCE");
         if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+        if (!string.IsNullOrWhiteSpace(directory)) await File.WriteAllTextAsync(Path.Combine(directory, "placement-evidence.json"), JsonSerializer.Serialize(new { modelName, calls = client.Calls, units, chapters, targets, raw = client.Raw }, new JsonSerializerOptions { WriteIndented = true }), token);
         Assert.DoesNotContain(chapters, chapter => chapter.PlacementPending);
         Assert.InRange(targets.Count, 1, 4); // A subsection per statement would repeat the reported defect.
         var proposals = new List<PublicationEditorialProposal>();
@@ -44,13 +46,13 @@ public class SourcebookChapterLocalModelTests
         Assert.InRange(client.Calls, 2, 6);
     }
 
-    private sealed class Capped(ILanguageModelClient inner) : ILanguageModelClient
+    private sealed class Capped(ILanguageModelClient inner, int maximum) : ILanguageModelClient
     {
         public int Calls;
         public List<string> Raw = [];
         public async Task<LlmChatResponse> CompleteAsync(LlmChatRequest request, CancellationToken token = default)
         {
-            if (Calls >= 6) throw new InvalidOperationException("Chapter Smoke Request Cap Reached.");
+            if (Calls >= maximum) throw new InvalidOperationException("Chapter Smoke Request Cap Reached.");
             Calls++; var result = await inner.CompleteAsync(request, token); Raw.Add(result.Content); return result;
         }
     }
