@@ -198,7 +198,7 @@ public partial class MainWindow : Window
 
     private void InactivityTimer_Tick(object? sender, EventArgs e)
     {
-        if (_isPreparingWorkingRules || _buildingGameStructures || _processingSchemaQueue) { RegisterInteraction(); return; }
+        if (_isPreparingWorkingRules || _buildingGameStructures || _processingSchemaQueue || _sourcebookBusy) { RegisterInteraction(); return; }
         if (_settingsDialogOpen || _consolidationDialogOpen || _settings.IdleTimeoutMinutes == 0) return;
         var timeout = TimeSpan.FromMinutes(_settings.IdleTimeoutMinutes);
         if (DateTimeOffset.UtcNow - _lastInteractionAt < timeout) return;
@@ -2723,6 +2723,7 @@ public partial class MainWindow : Window
         _expansionProgress.Clear();
         _expansionSchemaDecisions.Clear();
         RefreshPublicationPlanLists();
+        RefreshSourcebookPlan();
         RefreshPublicationEditorialView();
         RefreshSelectedPublicationView();
     }
@@ -2731,10 +2732,12 @@ public partial class MainWindow : Window
     {
         var snapshot = SelectedPublicationSnapshot;
         var selectedTargetId = (PublicationEditorialTargetList.SelectedItem as PublicationEditorialTargetListItem)?.Target.Id;
-        var targets = snapshot is null || snapshot.Units is not { Count: > 0 } ? [] : PublicationEditorialProposalService.DescribeTargets(snapshot).Select(target => new PublicationEditorialTargetListItem(target)).ToArray();
+        var targets = snapshot is null || snapshot.Units is not { Count: > 0 } ? [] :
+            (SelectedPublicationEdition?.SourcebookChapters is { } chapters ? PublicationSourcebookService.Targets(snapshot, chapters) : PublicationEditorialProposalService.DescribeTargets(snapshot))
+            .Select(target => new PublicationEditorialTargetListItem(target)).ToArray();
         PublicationEditorialTargetList.ItemsSource = targets;
         PublicationEditorialTargetList.SelectedIndex = selectedTargetId is null ? -1 : Array.FindIndex(targets, item => item.Target.Id == selectedTargetId);
-        var proposals = snapshot is null ? [] : _publicationEditorialProposals.Where(proposal => proposal.SnapshotId == snapshot.Id).OrderByDescending(proposal => proposal.CreatedAt).Select(proposal => new PublicationEditorialProposalListItem(proposal)).ToArray();
+        var proposals = snapshot is null ? [] : _publicationEditorialProposals.Where(proposal => proposal.SnapshotId == snapshot.Id && targets.Any(target => target.Target.Id == proposal.TargetSectionId)).OrderByDescending(proposal => proposal.CreatedAt).Select(proposal => new PublicationEditorialProposalListItem(proposal)).ToArray();
         PublicationEditorialProposalList.ItemsSource = proposals;
         if (PublicationEditorialProposalList.SelectedIndex >= proposals.Length) PublicationEditorialProposalList.SelectedIndex = -1;
         GeneratePublicationEditorialButton.IsEnabled = snapshot is not null && targets.Length > 0 && ModelSelector.SelectedItem is string;
@@ -2820,7 +2823,8 @@ public partial class MainWindow : Window
         try
         {
             var client = new OllamaChatClient(_http, OllamaDefaults.CreateProfile("local", "Local", model));
-            var result = await new PublicationEditorialGenerationService(client).GenerateAsync(new(snapshot, target.Id, guidance, prior));
+            var result = await new PublicationEditorialGenerationService(client).GenerateAsync(new(snapshot, target.Id, guidance, prior,
+                target.Id.StartsWith(PublicationSourcebookService.TargetPrefix, StringComparison.Ordinal) ? target : null));
             await _publications.SaveEditorialProposalAsync(result.Proposal);
             _publicationEditorialProposals.Insert(0, result.Proposal);
             RefreshPublicationEditorialView();
@@ -2848,6 +2852,7 @@ public partial class MainWindow : Window
             _publicationEditorialDecisions.Add(decision);
             RefreshSelectedPublicationEditorialView();
             PublicationEditorialStatusText.Text = $"Recorded {kind} For Editorial Revision {proposal.Revision}.";
+            if (SelectedPublicationEdition?.SourcebookChapters is not null) await SavePublicationEditionRevisionAsync(markReady: false);
             return true;
         }
         catch (Exception exception)
@@ -2873,6 +2878,8 @@ public partial class MainWindow : Window
             foreach (var id in edition.EntitySectionOrder) if (descriptors.TryGetValue(id, out var section)) _publicationEntityPlan.Add(new PublicationSectionPlanItem(section.Id, section.Title, true));
         }
         RefreshPublicationPlanLists();
+        RefreshSourcebookPlan();
+        RefreshPublicationEditorialView();
         RefreshSelectedPublicationView();
     }
 
@@ -2986,7 +2993,8 @@ public partial class MainWindow : Window
                 markReady,
                 edition.Id,
                 edition.Revision,
-                ApprovedEditorialSelections(snapshot, _publicationSectionPlan.Where(section => section.Included).Select(section => section.Id)));
+                ApprovedEditorialSelections(snapshot, _publicationSectionPlan.Where(section => section.Included).Select(section => section.Id)),
+                _sourcebookChapters);
             var saved = await _publications.SaveEditionAsync(_project.Id, snapshot.Id, request);
             _publicationEditions.Insert(0, saved);
             RefreshPublicationEditionList();
@@ -3020,6 +3028,7 @@ public partial class MainWindow : Window
             .Where(target => target.Id.StartsWith("content-type:", StringComparison.Ordinal) ? included.Contains("game-content") : included.Contains(target.Id))
             .Select(target => target.Id)
             .ToHashSet(StringComparer.Ordinal);
+        if (_sourcebookChapters is not null) availableTargets = PublicationSourcebookService.Targets(snapshot, _sourcebookChapters).Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
         return _publicationEditorialProposals
             .Where(proposal => proposal.SnapshotId == snapshot.Id && availableTargets.Contains(proposal.TargetSectionId))
             .Select(proposal => new
