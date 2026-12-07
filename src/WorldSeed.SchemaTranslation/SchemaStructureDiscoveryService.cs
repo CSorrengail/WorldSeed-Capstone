@@ -35,11 +35,14 @@ public sealed class SchemaStructureDiscoveryService
         if (workingRuleSet.Rules.Count == 0) return [];
 
         var plans = new List<SchemaStructurePlan>();
-        foreach (var batch in workingRuleSet.Rules.Chunk(MaxRulesPerDiscoveryBatch))
+        async Task DiscoverBatch(WorkingRule[] batch, bool maySplit)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var context = SchemaPromptContext.Create(existingSchema, string.Join(" ", batch.Select(rule => rule.Name + " " + rule.AuthoritativeText)));
             var input = new
             {
-                existingSchema = SummarizeSchema(existingSchema),
+                existingSchema = SummarizeSchema(context.Schema),
+                existingSchemaReferenceIndex = context.Index,
                 workingRules = batch.Select(rule => new
                 {
                     rule.Id,
@@ -56,14 +59,23 @@ public sealed class SchemaStructureDiscoveryService
             };
             try
             {
-                var response = await _client.CompleteAsync(new LlmChatRequest(messages, Temperature: 0, MaxOutputTokens: MaxOutputTokens, RequireJsonObject: true), cancellationToken);
+                var response = await _client.CompleteAsync(new LlmChatRequest(messages, Temperature: 0, MaxOutputTokens: MaxOutputTokens,
+                    RequireJsonObject: true, ResponseSchema: ResponseSchema(batch)), cancellationToken);
                 plans.AddRange(Parse(response.Content, batch.Select(rule => rule.Id).ToHashSet(StringComparer.Ordinal)));
             }
-            catch (SchemaTranslationFormatException ex) when (failures is not null)
-            { failures.Add($"Discovery For [{string.Join(", ", batch.Select(rule => rule.Id))}]: {ex.Message}"); }
-            catch (LlmClientException ex) when (failures is not null && ex.Message.Contains("empty assistant response", StringComparison.OrdinalIgnoreCase))
-            { failures.Add($"Discovery For [{string.Join(", ", batch.Select(rule => rule.Id))}]: {ex.Message}"); }
+            catch (Exception ex) when (ex is SchemaTranslationFormatException ||
+                ex is LlmClientException && ex.Message.Contains("empty assistant response", StringComparison.OrdinalIgnoreCase))
+            {
+                // At most two smaller recovery calls per original batch; never recursively
+                // split down an entire corpus or replay already accepted plans.
+                if (maySplit && batch.Length > 1)
+                    foreach (var smaller in batch.Chunk((batch.Length + 1) / 2)) await DiscoverBatch(smaller, false);
+                else if (failures is not null)
+                    failures.Add($"Discovery For [{string.Join(", ", batch.Select(rule => rule.Id))}]: {ex.Message}");
+                else throw;
+            }
         }
+        foreach (var batch in workingRuleSet.Rules.Chunk(MaxRulesPerDiscoveryBatch)) await DiscoverBatch(batch, true);
         return MergePlans(plans);
     }
 
@@ -81,7 +93,9 @@ public sealed class SchemaStructureDiscoveryService
         { throw new SchemaTranslationFormatException("Structure discovery returned duplicate JSON property names. The ambiguous batch was skipped rather than choosing a value."); }
 
         if (root["plans"] is not JsonArray planNodes) throw new SchemaTranslationFormatException("Structure discovery requires a plans array.");
-        if (planNodes.Count > MaxPlansPerBatch) throw new SchemaTranslationFormatException($"Structure discovery returned more than {MaxPlansPerBatch} plans for one batch.");
+        // Four is the requested generation size, not a reason to throw away a complete,
+        // supported fifth plan. Retain bounded overflow; excessive output gets split/retried.
+        if (planNodes.Count > MaxRulesPerDiscoveryBatch * 2) throw new SchemaTranslationFormatException("Structure discovery returned an excessive number of plans; retry with fewer rules.");
         var plans = new List<SchemaStructurePlan>();
         foreach (var node in planNodes.OfType<JsonObject>())
         {
@@ -105,6 +119,29 @@ public sealed class SchemaStructureDiscoveryService
             plans.Add(new SchemaStructurePlan(id, name, kind.Value, ruleIds, Optional(node, "rationale") ?? string.Empty, from, to));
         }
         return plans;
+    }
+
+    private static JsonObject ResponseSchema(IReadOnlyList<WorkingRule> rules)
+    {
+        static JsonObject Text() => new() { ["type"] = "string" };
+        var properties = new JsonObject
+        {
+            ["id"] = Text(), ["name"] = Text(), ["rationale"] = Text(),
+            ["kind"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("contentType", "relationship") },
+            ["workingRuleIds"] = new JsonObject { ["type"] = "array", ["minItems"] = 1, ["maxItems"] = MaxRulesPerPlan,
+                ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray(rules.Select(rule => (JsonNode?)JsonValue.Create(rule.Id)).ToArray()) } },
+            ["fromContentTypeId"] = Text(), ["toContentTypeId"] = Text()
+        };
+        return new JsonObject
+        {
+            ["type"] = "object", ["required"] = new JsonArray("plans"), ["additionalProperties"] = false,
+            ["properties"] = new JsonObject { ["plans"] = new JsonObject
+            {
+                ["type"] = "array", ["maxItems"] = MaxPlansPerBatch,
+                ["items"] = new JsonObject { ["type"] = "object", ["properties"] = properties,
+                    ["required"] = new JsonArray("id", "name", "kind", "workingRuleIds", "rationale"), ["additionalProperties"] = false }
+            } }
+        };
     }
 
     private static void Materialize(JsonNode? node)

@@ -8,6 +8,29 @@ namespace WorldSeed.SchemaTranslation.Tests;
 public class SchemaTranslationServiceTests
 {
     [Fact]
+    public async Task Oversized_catalog_uses_focused_context_with_dependencies_and_full_schema_validation()
+    {
+        var baseline = JsonNode.Parse("""{"id":"game","name":"Game","version":"1","entityTypes":[{"metadata":{"id":"lastingMark","name":"Lasting Mark","mergedContentTypeIds":["oldMark"]},"properties":[{"metadata":{"id":"value","name":"Value"},"valueType":{"kind":"definedValueType","valueTypeId":"markValue"},"required":false,"nullable":true}]}],"valueTypes":[{"metadata":{"id":"markValue","name":"Mark Value"},"kind":"alias","targetType":{"kind":"primitive","name":"integer"}}]}""")!.AsObject();
+        for (var i = 0; i < 600; i++) baseline["entityTypes"]!.AsArray().Add(new JsonObject
+        {
+            ["metadata"] = new JsonObject { ["id"] = "unrelatedLongDefinition" + i, ["name"] = "Unrelated " + i }, ["properties"] = new JsonArray()
+        });
+        var original = baseline.ToJsonString();
+        // Omitted definitions must still be usable as references: validation uses the full baseline.
+        var output = """{"action":"presentProposal","proposal":{"summary":"Adds a linked mark.","schema":{"id":"game","name":"Game","version":"1","entityTypes":[{"metadata":{"id":"linkedMark","name":"Linked Mark"},"properties":[{"metadata":{"id":"target","name":"Target"},"valueType":{"kind":"reference","allowedEntityTypeIds":["unrelatedLongDefinition599"]},"required":false,"nullable":true}]}]},"definitionSources":[{"definitionId":"linkedMark","workingRuleIds":["casting-adds-mark"]}]}}""";
+        var model = new FakeModel(output);
+        var turn = await new SchemaTranslationService(model).TranslateAsync(new(CreateWorkingRuleSet(), baseline));
+        Assert.NotNull(turn.Proposal);
+        var input = JsonNode.Parse(model.Request!.Messages[1].Content)!;
+        Assert.True(input["baseSchemaReferenceIndex"]!["isPartial"]!.GetValue<bool>());
+        Assert.True(input["baseSchema"]!.ToJsonString().Length + input["baseSchemaReferenceIndex"]!.ToJsonString().Length <= 6000);
+        Assert.Contains("markValue", input["baseSchema"]!.ToJsonString());
+        Assert.Contains("oldMark", input["baseSchemaReferenceIndex"]!.ToJsonString());
+        Assert.DoesNotContain("unrelatedLongDefinition599", input["baseSchemaReferenceIndex"]!.ToJsonString());
+        Assert.Equal(original, baseline.ToJsonString());
+    }
+
+    [Fact]
     public async Task Reference_and_relationship_delta_uses_existing_entity_endpoints_and_explicit_contracts()
     {
         var rules = CreateWorkingRuleSet();

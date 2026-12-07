@@ -28,13 +28,21 @@ internal static class SchemaPromptContext
         var result = new JsonObject();
         foreach (var property in new[] { "id", "name", "version" }) result[property] = schema[property]?.DeepClone();
         foreach (var collection in Collections) result[collection] = new JsonArray();
-        if (result.ToJsonString().Length + index.ToJsonString().Length > MaximumCharacters)
-            throw new SchemaTranslationFormatException("The Schema Reference Index Exceeds The Bounded Prompt Budget. Existing Schema Was Kept; This Request Needs A More Focused Context Strategy.");
         var terms = Tokens(selectedText);
+        var ranked = definitions.Select(item => (Item: item, Score: Tokens(item.Id + " " + (item.Definition["metadata"]?["name"] ?? item.Definition["name"])?.ToString() + " " + item.Definition["metadata"]?["mergedContentTypeIds"]?.ToJsonString()).Count(terms.Contains)))
+            .Where(item => item.Score > 0).OrderByDescending(item => item.Score).ToArray();
+        // Keep the complete index on small projects. On large projects it must not crowd
+        // every useful definition out of the prompt. The full schema remains the authority
+        // for collision checks, references and merging; this is only a retrieval projection.
+        var scopedIndex = index.ToJsonString().Length > MaximumCharacters / 3;
+        if (scopedIndex)
+        {
+            index = new JsonObject { ["isPartial"] = true, ["totalDefinitions"] = definitions.Length };
+            foreach (var collection in Collections) index[collection] = new JsonArray();
+        }
         var byId = definitions.GroupBy(item => item.Id, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var included = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var seed in definitions.Select(item => (Item: item, Score: Tokens(item.Id + " " + (item.Definition["metadata"]?["name"] ?? item.Definition["name"])?.ToString() + " " + item.Definition["metadata"]?["mergedContentTypeIds"]?.ToJsonString()).Count(terms.Contains)))
-                     .Where(item => item.Score > 0).OrderByDescending(item => item.Score))
+        foreach (var seed in ranked)
         {
             var closure = new HashSet<string>(StringComparer.Ordinal);
             void Visit(string id)
@@ -44,12 +52,34 @@ internal static class SchemaPromptContext
             }
             Visit(seed.Item.Id);
             var candidate = (JsonObject)result.DeepClone();
+            var candidateIndex = (JsonObject)index.DeepClone();
             foreach (var id in closure)
-                if (byId.TryGetValue(id, out var item)) candidate[item.Collection]!.AsArray().Add(item.Definition.DeepClone());
-            if (candidate.ToJsonString().Length + index.ToJsonString().Length > MaximumCharacters) continue;
-            result = candidate; included.UnionWith(closure);
+                if (byId.TryGetValue(id, out var item))
+                {
+                    candidate[item.Collection]!.AsArray().Add(item.Definition.DeepClone());
+                    if (scopedIndex) AddToIndex(candidateIndex, item.Collection, item.Definition, id);
+                }
+            if (candidate.ToJsonString().Length + candidateIndex.ToJsonString().Length > MaximumCharacters) continue;
+            result = candidate; index = candidateIndex; included.UnionWith(closure);
         }
+        // A large definition may not fit in full. Still expose its ID (and retired aliases)
+        // when possible so the model can reuse it instead of creating a duplicate.
+        if (scopedIndex)
+            foreach (var seed in ranked.Where(seed => !included.Contains(seed.Item.Id)))
+            {
+                var candidate = (JsonObject)index.DeepClone();
+                AddToIndex(candidate, seed.Item.Collection, seed.Item.Definition, seed.Item.Id);
+                if (result.ToJsonString().Length + candidate.ToJsonString().Length <= MaximumCharacters) index = candidate;
+            }
         return (result, index);
+    }
+
+    private static void AddToIndex(JsonObject index, string collection, JsonObject definition, string id)
+    {
+        index[collection]!.AsArray().Add(id);
+        if (collection != "entityTypes" || definition["metadata"]?["mergedContentTypeIds"] is not JsonArray aliases) return;
+        if (index["mergedContentTypeIds"] is not JsonObject) index["mergedContentTypeIds"] = new JsonObject();
+        index["mergedContentTypeIds"]![id] = aliases.DeepClone();
     }
 
     private static string Id(JsonObject definition) => (definition["metadata"]?["id"] ?? definition["id"])?.GetValue<string>() ?? "";

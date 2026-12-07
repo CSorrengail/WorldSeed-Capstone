@@ -66,12 +66,54 @@ public sealed class SchemaStructureDiscoveryServiceTests
     public async Task Duplicate_json_or_empty_reply_is_reported_and_later_batch_still_runs(string? invalid)
     {
         var failures = new List<string>();
-        var client = new Replies(invalid, """{"plans":[{"id":"habitat","name":"Habitat","kind":"contentType","workingRuleIds":["r13"],"rationale":"A habitat."}]}""");
+        var client = new Replies(invalid, invalid, invalid, """{"plans":[{"id":"habitat","name":"Habitat","kind":"contentType","workingRuleIds":["r13"],"rationale":"A habitat."}]}""");
         var result = await new SchemaStructureDiscoveryService(client).DiscoverAsync(
             RuleSet(Enumerable.Range(1, 13).Select(index => Rule("r" + index, "Rule", "A game rule.")).ToArray()), null, failures: failures);
         Assert.Single(result);
-        Assert.Single(failures);
-        Assert.Equal(2, client.Calls);
+        Assert.Equal(2, failures.Count);
+        Assert.Equal(4, client.Calls);
+    }
+
+    [Fact]
+    public async Task Complete_supported_overflow_is_kept_without_another_request()
+    {
+        var nodes = new JsonArray(Enumerable.Range(1, 8).Select(i => (JsonNode?)new JsonObject
+        {
+            ["id"] = "type" + i, ["name"] = "Type " + i, ["kind"] = "contentType",
+            ["workingRuleIds"] = new JsonArray("r" + i), ["rationale"] = "Supported."
+        }).ToArray());
+        var client = new Replies(new JsonObject { ["plans"] = nodes }.ToJsonString());
+        var result = await new SchemaStructureDiscoveryService(client).DiscoverAsync(
+            RuleSet(Enumerable.Range(1, 8).Select(i => Rule("r" + i, "Type " + i, "A content type.")).ToArray()), null);
+        Assert.Equal(8, result.Count);
+        Assert.Equal(1, client.Calls);
+    }
+
+    [Fact]
+    public async Task Broken_batch_retries_two_halves_and_keeps_successful_half()
+    {
+        var failures = new List<string>();
+        var client = new Replies("{", """{"plans":[{"id":"habitat","name":"Habitat","kind":"contentType","workingRuleIds":["r1"],"rationale":"Supported."}]}""", "{");
+        var result = await new SchemaStructureDiscoveryService(client).DiscoverAsync(
+            RuleSet(Enumerable.Range(1, 12).Select(i => Rule("r" + i, "Rule", "A game rule.")).ToArray()), null, failures: failures);
+        Assert.Single(result);
+        Assert.Equal(3, client.Calls);
+        var error = Assert.Single(failures);
+        Assert.Contains("r7", error);
+        Assert.DoesNotContain("r1,", error);
+    }
+
+    [Fact]
+    public async Task Discovery_supplies_bounded_schema_and_constrained_local_rule_ids()
+    {
+        var schema = new JsonObject { ["entityTypes"] = new JsonArray(Enumerable.Range(1, 500).Select(i => (JsonNode?)new JsonObject
+        { ["metadata"] = new JsonObject { ["id"] = "unrelatedLongDefinition" + i, ["name"] = "Other " + i }, ["properties"] = new JsonArray() }).ToArray()) };
+        var client = new FakeModel("{\"plans\":[]}");
+        await new SchemaStructureDiscoveryService(client).DiscoverAsync(RuleSet([Rule("r1", "Travel", "Movement speed.")]), schema);
+        Assert.NotNull(client.Request!.ResponseSchema);
+        Assert.Contains("r1", client.Request.ResponseSchema.ToJsonString());
+        Assert.Contains("isPartial", client.Request.Messages[1].Content);
+        Assert.True(client.Request.Messages[1].Content.Length < 7000);
     }
 
     private sealed class Replies(params string?[] replies) : ILanguageModelClient
