@@ -1296,9 +1296,20 @@ public partial class MainWindow : Window
             }
             if (_pendingStructurePlanIndex >= _pendingStructurePlans.Count && _pendingStructureRelationships.Count > 0)
             {
-                _pendingStructurePlans.AddRange(_pendingStructureRelationships.GroupBy(plan => ComparableSchemaName(plan.Name))
-                    .Select(group => group.First() with { WorkingRuleIds = group.SelectMany(plan => plan.WorkingRuleIds).Distinct(StringComparer.Ordinal).Take(SchemaStructureDiscoveryService.MaxRulesPerPlan).ToArray() }));
-                _pendingStructureRelationships.Clear();
+                var ready = _pendingStructureRelationships.Where(plan => ResolveContentTypeId(plan.FromContentTypeId) is not null && ResolveContentTypeId(plan.ToContentTypeId) is not null).ToArray();
+                if (ready.Length > 0)
+                {
+                    _pendingStructurePlans.AddRange(ready.GroupBy(plan => (ComparableSchemaName(plan.Name), plan.FromContentTypeId, plan.ToContentTypeId))
+                        .Select(group => group.First() with { WorkingRuleIds = group.SelectMany(plan => plan.WorkingRuleIds).Distinct(StringComparer.Ordinal).Take(SchemaStructureDiscoveryService.MaxRulesPerPlan).ToArray() }));
+                    foreach (var readyPlan in ready) _pendingStructureRelationships.Remove(readyPlan);
+                }
+                else
+                {
+                    // Rechecked after discovery and after every ready relationship was saved.
+                    // With no ready work left there is no possible dependency progress this run.
+                    foreach (var blockedPlan in _pendingStructureRelationships) RecordStructureFailure(blockedPlan, MissingStructureDependencies(blockedPlan));
+                    _pendingStructureRelationships.Clear();
+                }
                 continue;
             }
             var plan = _pendingStructurePlans[_pendingStructurePlanIndex];
@@ -1310,8 +1321,7 @@ public partial class MainWindow : Window
                 var toId = ResolveContentTypeId(plan.ToContentTypeId);
                 if (fromId is null || toId is null)
                 {
-                    RecordStructureFailure(plan, "A Required Content Type Was Not Saved; Relationship Skipped.");
-                    AppLog.Info($"Skipped relationship plan '{plan.Id}' because one or both content types are not yet in the saved proposal.");
+                    _pendingStructureRelationships.Add(plan);
                     _pendingStructurePlanIndex++;
                     continue;
                 }
@@ -1839,22 +1849,15 @@ public partial class MainWindow : Window
 
     private string? ResolveContentTypeId(string? plannedId)
     {
-        if (string.IsNullOrWhiteSpace(plannedId) || _schemaProposal is null) return null;
-        try
-        {
-            var schema = JsonNode.Parse(_schemaProposal.SchemaJson) as JsonObject;
-            foreach (var definition in (schema?["entityTypes"] as JsonArray)?.OfType<JsonObject>() ?? [])
-            {
-                var metadata = definition["metadata"] as JsonObject;
-                var id = metadata?["id"]?.GetValue<string>();
-                var name = metadata?["name"]?.GetValue<string>();
-                if (string.Equals(id, plannedId, StringComparison.Ordinal)
-                    || (!string.IsNullOrWhiteSpace(id) && ComparableSchemaName(id) == ComparableSchemaName(plannedId))
-                    || (!string.IsNullOrWhiteSpace(name) && ComparableSchemaName(name) == ComparableSchemaName(plannedId))) return id;
-            }
-        }
-        catch (JsonException) { /* Saved-schema diagnostics remain visible elsewhere. */ }
-        return null;
+        return SchemaStructureDependencies.Resolve(SavedSchemaForExtension(), plannedId);
+    }
+
+    private string MissingStructureDependencies(SchemaStructurePlan plan)
+    {
+        var missing = new[] { plan.FromContentTypeId, plan.ToContentTypeId }.Where(id => ResolveContentTypeId(id) is null)
+            .Select(id => string.IsNullOrWhiteSpace(id) ? "Unspecified Content Type" : id).Distinct(StringComparer.Ordinal);
+        return "Relationship Waiting For Missing Or Ambiguous Content Type(s): " + string.Join(", ", missing)
+            + ". Saved Work Was Kept. Process The Supporting Content-Type Rules, Then Retry This Rule.";
     }
 
     private bool SchemaDefinesLike(WorkingRule rule)

@@ -8,6 +8,17 @@ namespace WorldSeed.SchemaTranslation.Tests;
 public sealed class SchemaStructureDiscoveryServiceTests
 {
     [Fact]
+    public void Dependencies_resolve_retired_aliases_but_do_not_guess_ambiguous_names()
+    {
+        var schema = JsonNode.Parse("""{"entityTypes":[{"metadata":{"id":"place","name":"Place","mergedContentTypeIds":["oldRegion"]}},{"metadata":{"id":"first","name":"Shared Name"}},{"metadata":{"id":"second","name":"Shared Name"}}]}""")!.AsObject();
+        Assert.Equal("place", SchemaStructureDependencies.Resolve(schema, "oldRegion"));
+        Assert.Equal("place", SchemaStructureDependencies.Resolve(schema, "Place"));
+        Assert.Equal("first", SchemaStructureDependencies.Resolve(schema, "first"));
+        Assert.Null(SchemaStructureDependencies.Resolve(schema, "Shared Name"));
+        Assert.Null(SchemaStructureDependencies.Resolve(schema, "missing"));
+    }
+
+    [Fact]
     public async Task Discovers_bounded_content_and_relationship_jobs_without_manual_groups()
     {
         var model = new FakeModel("""{"plans":[{"id":"weapon","name":"Weapon","kind":"contentType","workingRuleIds":["weapon-stats","weapon-use"],"rationale":"Both rules describe individual weapons."},{"id":"weapon-uses-property","name":"Weapon Uses Property","kind":"relationship","workingRuleIds":["weapon-use"],"rationale":"The rule directly links the two concepts.","fromContentTypeId":"weapon","toContentTypeId":"weaponProperty"}]}""");

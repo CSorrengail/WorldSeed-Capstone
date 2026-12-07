@@ -421,14 +421,19 @@ public sealed class ScopedSchemaDiscoveryTests
         finally { window.Close(); }
     }
 
-    [AvaloniaFact]
-    public async Task Streaming_discovery_waits_for_later_content_types_before_building_relationships()
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Streaming_discovery_waits_for_later_content_types_before_building_relationships(bool retiredAlias)
     {
         var first = """{"plans":[{"id":"habitat","name":"Habitat","kind":"contentType","workingRuleIds":["habitat-definition"],"rationale":"A habitat."},{"id":"belongsTo","name":"Belongs To","kind":"relationship","workingRuleIds":["habitat-rule"],"rationale":"Habitats belong to regions.","fromContentTypeId":"habitat","toContentTypeId":"region"}]}""";
         var second = """{"plans":[{"id":"region","name":"Region","kind":"contentType","workingRuleIds":["late-rule"],"rationale":"A region."}]}""";
+        if (retiredAlias) first = first.Replace("\"toContentTypeId\":\"region\"", "\"toContentTypeId\":\"oldRegion\"", StringComparison.Ordinal);
         var relationship = """{"action":"presentProposal","proposal":{"summary":"Links habitats and regions.","schema":{"id":"scoped-schema","name":"Scoped Schema","version":"0.1","relationships":[{"metadata":{"id":"belongsTo","name":"Belongs To"},"from":{"entityTypeId":"habitat","minimumPerOppositeInstance":0},"to":{"entityTypeId":"region","minimumPerOppositeInstance":0},"attributes":[]}]},"definitionSources":[{"definitionId":"belongsTo","workingRuleIds":["habitat-rule"]}]}}""";
         var store = new SchemaProposalCaptureHandler();
-        var handler = new SequencedOllamaHandler(first, ProposalFor("habitat", "habitat-definition"), second, ProposalFor("region", "late-rule"), relationship);
+        var region = ProposalFor("region", "late-rule");
+        if (retiredAlias) region = region.Replace("\"name\":\"region\"", "\"name\":\"region\",\"mergedContentTypeIds\":[\"oldRegion\"]", StringComparison.Ordinal);
+        var handler = new SequencedOllamaHandler(first, ProposalFor("habitat", "habitat-definition"), second, region, relationship);
         using var model = new HttpClient(handler);
         using var api = new HttpClient(store) { BaseAddress = new Uri("http://qa.invalid/") };
         var window = CreateWindow(model, api);
@@ -442,6 +447,27 @@ public sealed class ScopedSchemaDiscoveryTests
             await (Task)typeof(MainWindow).GetMethod("BuildGameStructuresAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
             Assert.Equal(3, store.SavedProposals.Count);
             Assert.Contains(store.SavedProposals[^1].DefinitionSources, source => source.DefinitionId == "belongsTo");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task Missing_relationship_dependency_names_the_missing_type_without_repeating_model_calls()
+    {
+        var discovery = """{"plans":[{"id":"habitat","name":"Habitat","kind":"contentType","workingRuleIds":["habitat-definition"],"rationale":"Supported."},{"id":"belongsTo","name":"Belongs To","kind":"relationship","workingRuleIds":["habitat-rule"],"fromContentTypeId":"habitat","toContentTypeId":"missingRegion","rationale":"Direct link."}]}""";
+        var handler = new SequencedOllamaHandler(discovery, ProposalFor("habitat", "habitat-definition"));
+        var store = new SchemaProposalCaptureHandler();
+        using var model = new HttpClient(handler);
+        using var api = new HttpClient(store) { BaseAddress = new Uri("http://qa.invalid/") };
+        var window = CreateWindow(model, api);
+        try
+        {
+            await (Task)typeof(MainWindow).GetMethod("BuildGameStructuresAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null)!;
+            Assert.Equal(2, handler.RequestBodies.Count);
+            Assert.Single(store.SavedProposals);
+            Assert.Contains("missingRegion", window.FindControl<TextBox>("SchemaText")!.Text);
+            Assert.Contains("Process The Supporting", window.FindControl<TextBox>("SchemaText")!.Text);
+            Assert.Contains("Saved 1", window.FindControl<TextBlock>("SchemaStatusText")!.Text);
         }
         finally { window.Close(); }
     }
