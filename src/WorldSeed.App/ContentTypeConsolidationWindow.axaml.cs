@@ -161,7 +161,7 @@ public partial class ContentTypeConsolidationWindow : Window
         SetBusy(true);
         CancelConsolidationButton.IsEnabled = true;
         CancelConsolidationButton.Content = "Stop Model Review";
-        ConsolidationStatusText.Text = "The Local Model Is Reviewing Type Names And Field Summaries. Existing Selected Groups Are Kept. Nothing Will Be Merged Automatically.";
+        ConsolidationStatusText.Text = "The Local Model Is Reviewing Type Names And Field Summaries. Selected Groups Are Excluded; Unselect Them First To Review Their Remaining Relatives. Nothing Will Be Merged Automatically.";
         try
         {
             var result = await new ContentTypeConsolidationSuggestionService(_reviewModel).ReviewAsync(_schema, reserved, _reviewSession, update =>

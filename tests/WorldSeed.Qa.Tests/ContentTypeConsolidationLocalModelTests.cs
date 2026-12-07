@@ -20,7 +20,7 @@ public class ContentTypeConsolidationLocalModelTests
         var schema = new JsonObject { ["entityTypes"] = new JsonArray(new[]
         {
             ("weapon", "Weapon"), ("greatsword", "Greatsword"), ("longbow", "Longbow"), ("dagger", "Dagger"), ("staff", "Quarterstaff"),
-            ("race", "Race"), ("lightfoot", "Lightfoot Halfling"), ("elf", "Elf"), ("dwarf", "Dwarf"), ("human", "Human"),
+            ("race", "Race"), ("lightfoot", "Lightfoot Halfling"), ("dragonborn", "Dragonborn Ancestry"), ("dwarf", "Dwarf"), ("human", "Human"),
             ("background", "Background"), ("acolyte", "Acolyte"), ("sage", "Sage"), ("soldier", "Soldier"),
             ("location", "Location"), ("tavern", "Tavern"), ("forest", "Forest"), ("market", "Marketplace")
         }.Select(type => (JsonNode?)new JsonObject { ["metadata"] = new JsonObject { ["id"] = type.Item1, ["name"] = type.Item2 }, ["properties"] = new JsonArray() }).ToArray()) };
@@ -35,6 +35,7 @@ public class ContentTypeConsolidationLocalModelTests
         }
         Assert.Contains(suggestions, suggestion => suggestion.Group.TargetTypeId == "weapon" && suggestion.Group.SourceTypeIds.Contains("greatsword"));
         Assert.Contains(suggestions, suggestion => suggestion.Group.TargetTypeId == "race" && suggestion.Group.SourceTypeIds.Contains("lightfoot"));
+        Assert.Contains(suggestions, suggestion => suggestion.Group.TargetTypeId == "race" && suggestion.Group.SourceTypeIds.Contains("dragonborn"));
         Assert.Equal("Weapon", Assert.Single(suggestions, suggestion => suggestion.Group.TargetTypeId == "weapon").Group.TargetName);
         Assert.Equal("Race", Assert.Single(suggestions, suggestion => suggestion.Group.TargetTypeId == "race").Group.TargetName);
         Assert.True(result.Session.IsComplete);

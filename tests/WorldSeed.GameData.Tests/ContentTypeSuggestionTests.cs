@@ -6,6 +6,32 @@ namespace WorldSeed.GameData.Tests;
 
 public class ContentTypeSuggestionTests
 {
+    [Fact]
+    public async Task Named_ancestry_variants_can_join_existing_family_without_renaming_it()
+    {
+        var schema = new JsonObject { ["entityTypes"] = new JsonArray(new[] { ("race", "Race"), ("lightfoot", "Lightfoot Halfling"),
+            ("dragonborn", "Dragonborn Ancestry"), ("travel", "Travel Pace") }.Select(type => (JsonNode?)new JsonObject
+            { ["metadata"] = new JsonObject { ["id"] = type.Item1, ["name"] = type.Item2 }, ["properties"] = new JsonArray() }).ToArray()) };
+        var model = new Scripted((request, index) => index == 0
+            ? """{"families":[{"target":"t001","targetIsExample":false,"familyName":"Races","examples":["t002"],"reason":"Playable ancestry options."}]}"""
+            : """{"assignments":{"t003":"f001","t004":"separate"}}""");
+        var result = await new ContentTypeConsolidationSuggestionService(model).ReviewAsync(schema);
+        var suggestion = Assert.Single(result.Suggestions);
+        Assert.Equal("Race", suggestion.Group.TargetName);
+        Assert.Equal(new[] { "lightfoot", "dragonborn" }, suggestion.Group.SourceTypeIds);
+        Assert.DoesNotContain("travel", suggestion.Group.SourceTypeIds);
+        Assert.Contains("Different subtype fields", model.Requests[1].Messages[0].Content);
+        Assert.True(result.Session.IsComplete);
+    }
+
+    [Fact]
+    public async Task Explicit_named_example_target_can_still_propose_a_new_generic_family_label()
+    {
+        var model = new Scripted((_, _) => """{"families":[{"target":"t001","targetIsExample":true,"familyName":"Shared Stories","examples":["t002"],"reason":"Two named examples of the same narrative content."}]}""");
+        var result = await new ContentTypeConsolidationSuggestionService(model).ReviewAsync(Catalog(2));
+        Assert.Equal("Shared Stories", Assert.Single(result.Suggestions).Group.TargetName);
+    }
+
     private const string Plan = """{"families":[{"target":"t001","examples":["t002"],"familyName":"Examples","reason":"Reusable example entries with a shared purpose."}]}""";
     private static JsonObject Catalog(int count) => new() { ["entityTypes"] = new JsonArray(Enumerable.Range(1, count).Select(index => (JsonNode?)new JsonObject
     { ["metadata"] = new JsonObject { ["id"] = "type-" + index, ["name"] = "Example Content " + index, ["description"] = new string('x', 500) },
