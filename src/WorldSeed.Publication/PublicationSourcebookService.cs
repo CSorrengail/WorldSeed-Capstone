@@ -126,6 +126,7 @@ public static class PublicationSourcebookService
     public static string Render(PublicationSnapshot snapshot, string title, string? subtitle, IReadOnlyList<PublicationBookChapter> chapters,
         IReadOnlyDictionary<string, PublicationEditorialProposal> approved)
     {
+        chapters = chapters.Where(chapter => chapter.SourceUnitIds.Count > 0).ToArray();
         var targets = Targets(snapshot, chapters); var units = Sources(snapshot).ToDictionary(unit => unit.Id);
         var printed = new HashSet<string>(StringComparer.Ordinal);
         var book = new StringBuilder().AppendLine("# " + title.Trim()).AppendLine();

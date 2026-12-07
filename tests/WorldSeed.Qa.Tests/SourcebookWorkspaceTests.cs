@@ -63,11 +63,21 @@ public class SourcebookWorkspaceTests
     {
         public int Calls;
         public Action? OnRequest;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            Calls++; OnRequest?.Invoke();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
-            { model = "test-model", message = new { role = "assistant", content = "{\"proposedMarkdown\":\"Connected journey prose: travel costs two supplies unless the group rests.\"}" }, done = true }) });
+            var payload = await request.Content!.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>(cancellationToken: token);
+            var system = payload!["messages"]![0]!["content"]!.GetValue<string>();
+            string content;
+            if (system.StartsWith("Assign every supplied source", StringComparison.Ordinal))
+            {
+                var input = System.Text.Json.Nodes.JsonNode.Parse(payload["messages"]![1]!["content"]!.GetValue<string>())!;
+                var assignments = new System.Text.Json.Nodes.JsonObject();
+                foreach (var unit in input["units"]!.AsArray()) assignments[unit!["id"]!.GetValue<string>()] = JsonSerializer.SerializeToNode(new { chapter = "c01", section = "Journeys", reviewNote = "" });
+                content = new System.Text.Json.Nodes.JsonObject { ["assignments"] = assignments }.ToJsonString();
+            }
+            else { Calls++; OnRequest?.Invoke(); content = "{\"proposedMarkdown\":\"Connected journey prose: travel costs two supplies unless the group rests.\"}"; }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
+            { model = "test-model", message = new { role = "assistant", content }, done = true }) };
         }
     }
 

@@ -2734,7 +2734,7 @@ public partial class MainWindow : Window
         var selectedTargetId = (PublicationEditorialTargetList.SelectedItem as PublicationEditorialTargetListItem)?.Target.Id;
         var targets = snapshot is null || snapshot.Units is not { Count: > 0 } ? [] :
             (SelectedPublicationEdition?.SourcebookChapters is { } chapters ? PublicationSourcebookService.Targets(snapshot, chapters) : PublicationEditorialProposalService.DescribeTargets(snapshot))
-            .Select(target => new PublicationEditorialTargetListItem(target)).ToArray();
+            .Select(target => new PublicationEditorialTargetListItem(target, EditorialTargetStatus(target))).ToArray();
         PublicationEditorialTargetList.ItemsSource = targets;
         PublicationEditorialTargetList.SelectedIndex = selectedTargetId is null ? -1 : Array.FindIndex(targets, item => item.Target.Id == selectedTargetId);
         var proposals = snapshot is null ? [] : _publicationEditorialProposals.Where(proposal => proposal.SnapshotId == snapshot.Id && targets.Any(target => target.Target.Id == proposal.TargetSectionId)).OrderByDescending(proposal => proposal.CreatedAt).Select(proposal => new PublicationEditorialProposalListItem(proposal)).ToArray();
@@ -2769,6 +2769,9 @@ public partial class MainWindow : Window
         PublicationEditorialSourceText.Text = sourceText.Length == 0
             ? "The Exact Source Material For This Section Is Unavailable."
             : string.Join("\n\n", sourceText);
+        var reviewNotes = SelectedPublicationEdition?.SourcebookChapters?.SelectMany(chapter => chapter.ReviewNotes ?? new Dictionary<string, string>())
+            .Where(pair => target.SourceUnitIds.Contains(pair.Key)).Select(pair => pair.Value).Distinct().ToArray() ?? [];
+        if (reviewNotes.Length > 0) PublicationEditorialSourceText.Text = "Editorial Review Notes (Do Not Automatically Correct Rules):\n" + string.Join("\n", reviewNotes) + "\n\n" + PublicationEditorialSourceText.Text;
     }
 
     private void RefreshSelectedPublicationEditorialView()
@@ -2822,7 +2825,7 @@ public partial class MainWindow : Window
         GeneratePublicationEditorialButton.IsEnabled = false;
         try
         {
-            var client = new OllamaChatClient(_http, OllamaDefaults.CreateProfile("local", "Local", model));
+            var client = new OllamaChatClient(_http, OllamaDefaults.CreateProfile("local", "Local", model) with { ContextWindowTokens = 16384 });
             var result = await new PublicationEditorialGenerationService(client).GenerateAsync(new(snapshot, target.Id, guidance, prior,
                 target.Id.StartsWith(PublicationSourcebookService.TargetPrefix, StringComparison.Ordinal) ? target : null));
             await _publications.SaveEditorialProposalAsync(result.Proposal);
@@ -5008,9 +5011,16 @@ public partial class MainWindow : Window
     {
         public override string ToString() => $"{Edition.Title} - r{Edition.Revision} ({Edition.State})";
     }
-    private sealed record PublicationEditorialTargetListItem(PublicationEditorialTarget Target)
+    private string EditorialTargetStatus(PublicationEditorialTarget target)
     {
-        public override string ToString() => $"{Target.Title} ({Target.SourceUnitIds.Count} Source Unit(s))";
+        var proposal = _publicationEditorialProposals.Where(proposal => proposal.SnapshotId == SelectedPublicationSnapshot?.Id && proposal.TargetSectionId == target.Id).OrderByDescending(proposal => proposal.CreatedAt).FirstOrDefault();
+        if (proposal is null) return "Original Text";
+        var decision = _publicationEditorialDecisions.Where(decision => decision.ProposalId == proposal.Id).OrderByDescending(decision => decision.CreatedAt).FirstOrDefault();
+        return decision?.Kind == PublicationEditorialDecisionKind.Approved ? "Approved Prose" : "Draft Needs Review";
+    }
+    private sealed record PublicationEditorialTargetListItem(PublicationEditorialTarget Target, string Status = "")
+    {
+        public override string ToString() => $"{Target.Title} ({Target.SourceUnitIds.Count} Source Unit(s)) — {Status}";
     }
     private sealed record PublicationEditorialProposalListItem(PublicationEditorialProposal Proposal)
     {

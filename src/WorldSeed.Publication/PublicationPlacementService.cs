@@ -109,7 +109,7 @@ public sealed class PublicationPlacementService(ILanguageModelClient client)
                         complete.UnionWith(ids);
                     }
                 }
-                catch (JsonException) { /* Retry only the unresolved source IDs once. */ }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException) { /* Retry only the unresolved source IDs once. */ }
                 unresolved = unresolved.Where(id => rows[id].Any(unit => !complete.Contains(unit.Id))).ToArray();
             }
             if (checkpoint is not null) await checkpoint(State());

@@ -10,6 +10,21 @@ namespace WorldSeed.Publication.Tests;
 
 public sealed class PublicationSnapshotServiceTests
 {
+    [Fact]
+    public void Consolidation_enum_is_technical_only_when_saved_schema_proves_its_origin()
+    {
+        var (rules, schema, data) = Fixture();
+        var root = JsonNode.Parse(schema.SchemaJson)!.AsObject();
+        var entity = root["entityTypes"]![0]!;
+        entity["metadata"]!["mergedContentTypeIds"] = new JsonArray("oldCreature");
+        entity["properties"]!.AsArray().Add(JsonNode.Parse("""{"metadata":{"id":"origin","name":"Original Content Type"},"valueType":{"kind":"definedValueType","valueTypeId":"migration"},"required":false,"nullable":false}"""));
+        root["valueTypes"]!.AsArray().Add(JsonNode.Parse("""{"metadata":{"id":"migration","name":"Creature Variant"},"kind":"enumeration","entries":[{"id":"oldCreature","name":"Old Creature"}]}"""));
+        var snapshot = PublicationSnapshotService.Create("Game", rules, schema with { SchemaJson = root.ToJsonString() }, data, Now);
+        Assert.True(snapshot.Units!.Single(unit => unit.Id == "value-type:migration").IsTechnicalMetadata);
+        Assert.DoesNotContain(PublicationSourcebookService.Sources(snapshot), unit => unit.Id == "value-type:migration");
+        Assert.Contains(PublicationSourcebookService.Sources(snapshot), unit => unit.Id == "value-type:roleType");
+    }
+
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-11-10T14:00:00Z");
 
     [Fact]
