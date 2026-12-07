@@ -87,6 +87,35 @@ public class ContentTypeConsolidationWorkspaceTests
     }
 
     [AvaloniaFact]
+    public async Task Stopped_batched_review_keeps_only_reviewed_model_members_and_resumes_without_replanning()
+    {
+        var schema = Schema();
+        for (var index = 4; index <= 17; index++) schema["entityTypes"]!.AsArray().Add(new JsonObject { ["metadata"] = new JsonObject { ["id"] = "extra" + index, ["name"] = "Scene Extra " + index } });
+        using var api = new HttpClient(new PreviewApi()) { BaseAddress = new Uri("http://qa.invalid/") };
+        var model = new ReviewModel { BlockAfterFirstBatch = true };
+        var window = new ContentTypeConsolidationWindow("project", schema, api, model);
+        try
+        {
+            var pending = window.ReviewTypesAsync();
+            await model.LaterBatchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.FindControl<Button>("CancelConsolidationButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(await pending);
+            Assert.Contains("Reviewed 15 Of 17", window.FindControl<TextBlock>("ConsolidationStatusText")!.Text);
+            var partial = Assert.Single(window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>(), check => ((TextBlock)check.Content!).Text!.StartsWith("Model Suggestion"));
+            Assert.Equal(14, ((ContentTypeMergeGroup)partial.Tag!).SourceTypeIds.Count);
+            Assert.Equal("Resume Type Review", window.FindControl<Button>("ReviewContentTypesButton")!.Content);
+            model.BlockAfterFirstBatch = false;
+            var previousRequests = model.Requests.Count;
+            Assert.True(await window.ReviewTypesAsync());
+            Assert.Equal(previousRequests + 1, model.Requests.Count);
+            Assert.Contains("Reviewed 17 Of 17", window.FindControl<TextBlock>("ConsolidationStatusText")!.Text);
+            var complete = Assert.Single(window.FindControl<StackPanel>("MergeGroupsPanel")!.Children.OfType<CheckBox>());
+            Assert.Equal(16, ((ContentTypeMergeGroup)complete.Tag!).SourceTypeIds.Count);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task Model_review_keeps_selected_groups_and_can_be_stopped_without_losing_existing_suggestions()
     {
         var handler = new PreviewApi();
@@ -229,14 +258,22 @@ public class ContentTypeConsolidationWorkspaceTests
     private sealed class ReviewModel : ILanguageModelClient
     {
         public bool Block;
+        public bool BlockAfterFirstBatch;
         public List<LlmChatRequest> Requests { get; } = [];
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource LaterBatchStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task<LlmChatResponse> CompleteAsync(LlmChatRequest request, CancellationToken token = default)
         {
             Requests.Add(request);
             Started.TrySetResult();
             if (Block) await Task.Delay(Timeout.Infinite, token);
-            return new LlmChatResponse("""{"groups":[{"target":"t001","sources":["t002","t003"],"familyName":"Scenes","reason":"Related scenes share a family."}]}""", "test", null);
+            if (request.ResponseSchema!["properties"]!["assignments"] is JsonObject)
+            {
+                if (BlockAfterFirstBatch && Requests.Count >= 3) { LaterBatchStarted.TrySetResult(); await Task.Delay(Timeout.Infinite, token); }
+                var rows = JsonNode.Parse(request.Messages[1].Content)!["types"]!.AsArray();
+                return new LlmChatResponse(new JsonObject { ["assignments"] = new JsonObject(rows.Select(row => KeyValuePair.Create<string, JsonNode?>(row![0]!.GetValue<string>(), JsonValue.Create(row[1]!.GetValue<string>().StartsWith("Scene", StringComparison.Ordinal) ? "f001" : "separate")))) }.ToJsonString(), "test", null);
+            }
+            return new LlmChatResponse("""{"families":[{"target":"t001","examples":["t002","t003"],"familyName":"Scenes","reason":"Related scenes share a family."}]}""", "test", null);
         }
     }
 }

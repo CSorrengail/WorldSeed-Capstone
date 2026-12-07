@@ -25,6 +25,7 @@ public partial class ContentTypeConsolidationWindow : Window
     private ILanguageModelClient? _reviewModel;
     private JsonObject _schema = new();
     private CancellationTokenSource? _reviewCancellation;
+    private ContentTypeReviewSession? _reviewSession;
     public bool WasApplied { get; private set; }
     public ContentTypeConsolidationWindow() { InitializeComponent(); Closing += (_, e) => { if (_busy) { e.Cancel = true; _reviewCancellation?.Cancel(); } }; }
 
@@ -35,7 +36,7 @@ public partial class ContentTypeConsolidationWindow : Window
         _schema = (JsonObject)schema.DeepClone();
         _reviewModel = reviewModel;
         ReviewContentTypesButton.IsEnabled = reviewModel is not null;
-        ToolTip.SetTip(ReviewContentTypesButton, reviewModel is null ? "Select A Local Model In Sources Before Opening This Window." : "Ask The Selected Local Model To Suggest Families By Meaning. Nothing Is Merged Automatically.");
+        ToolTip.SetTip(ReviewContentTypesButton, reviewModel is null ? "Select A Local Model In Sources Before Opening This Window." : "Plan Families, Then Review In Batches Of 12. Stop Keeps Completed Results; Resume Continues While This Window Is Open. Nothing Is Merged Automatically.");
         _types = (schema["entityTypes"] as JsonArray ?? []).OfType<JsonObject>()
             .Select(type => new TypeItem(type["metadata"]?["id"]?.GetValue<string>() ?? type["id"]!.GetValue<string>(),
                 type["metadata"]?["name"]?.GetValue<string>() ?? type["name"]?.GetValue<string>() ?? type["metadata"]?["id"]!.GetValue<string>() ?? type["id"]!.GetValue<string>()))
@@ -62,7 +63,7 @@ public partial class ContentTypeConsolidationWindow : Window
     {
         string Label(string id) => types.First(type => type.Id == id).Name;
         var check = new CheckBox { Tag = group, IsChecked = selected,
-            Content = new TextBlock { Text = $"Use {group.TargetName ?? Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}" + (reason is null ? "" : "\n" + reason), TextWrapping = TextWrapping.Wrap } };
+            Content = new TextBlock { Text = $"{(model ? "Model Suggestion" : manual ? "Manual Group" : "Name-Based Suggestion")}: Use {group.TargetName ?? Label(group.TargetTypeId)}; Combine {string.Join(", ", group.SourceTypeIds.Select(Label))}" + (reason is null ? "" : "\n" + reason), TextWrapping = TextWrapping.Wrap } };
         check.IsCheckedChanged += (_, _) =>
         {
             if (check.IsChecked == true)
@@ -148,6 +149,7 @@ public partial class ContentTypeConsolidationWindow : Window
         PreviewConsolidationButton.IsEnabled = CancelConsolidationButton.IsEnabled = !busy;
         ApplyConsolidationButton.IsEnabled = !busy && _preview is not null;
         ReviewContentTypesButton.IsEnabled = !busy && _reviewModel is not null;
+        ReviewContentTypesButton.Content = _reviewSession is { IsComplete: false } ? "Resume Type Review" : "Review Types With Model";
     }
     internal async Task<bool> ReviewTypesAsync()
     {
@@ -162,23 +164,30 @@ public partial class ContentTypeConsolidationWindow : Window
         ConsolidationStatusText.Text = "The Local Model Is Reviewing Type Names And Field Summaries. Existing Selected Groups Are Kept. Nothing Will Be Merged Automatically.";
         try
         {
-            var suggestions = await new ContentTypeConsolidationSuggestionService(_reviewModel).SuggestAsync(_schema, reserved, cancellation.Token);
-            cancellation.Token.ThrowIfCancellationRequested();
+            var result = await new ContentTypeConsolidationSuggestionService(_reviewModel).ReviewAsync(_schema, reserved, _reviewSession, update =>
+            {
+                _reviewSession = update.Session;
+                ConsolidationStatusText.Text = $"{update.Stage}: Reviewed {update.Session.ReviewedTypeCount} Of {update.Session.TotalTypeCount} Types." + (update.BatchCount > 0 ? $" Batch {update.BatchNumber} Of {update.BatchCount}." : "") + " Completed Results Will Be Kept.";
+                ConsolidationPreviewText.Text = "Planned Families:\n" + string.Join("\n", update.FamilyNames);
+            }, cancellation.Token);
+            _reviewSession = result.Session.IsComplete ? null : result.Session;
+            var suggestions = result.Suggestions;
             if (suggestions.Count > 0)
             {
-                var assigned = suggestions.SelectMany(suggestion => suggestion.Group.SourceTypeIds.Append(suggestion.Group.TargetTypeId)).ToHashSet(StringComparer.Ordinal);
                 foreach (var suggestion in suggestions)
                 {
                     var existing = _groups.Where(check => check.IsChecked != true && !_manualGroups.Contains(check) &&
-                        ((ContentTypeMergeGroup)check.Tag!).TargetTypeId == suggestion.Group.TargetTypeId).ToArray();
-                    var sources = suggestion.Group.SourceTypeIds.Concat(existing.SelectMany(check => ((ContentTypeMergeGroup)check.Tag!).SourceTypeIds)
-                        .Where(id => !assigned.Contains(id))).Distinct(StringComparer.Ordinal).ToArray();
+                        ((ContentTypeMergeGroup)check.Tag!).TargetTypeId == suggestion.Group.TargetTypeId &&
+                        (_modelGroups.Contains(check) || ((ContentTypeMergeGroup)check.Tag!).SourceTypeIds.ToHashSet(StringComparer.Ordinal).SetEquals(suggestion.Group.SourceTypeIds))).ToArray();
                     foreach (var check in existing) { _groups.Remove(check); _modelGroups.Remove(check); MergeGroupsPanel.Children.Remove(check); }
-                    AddGroup(suggestion.Group with { SourceTypeIds = sources }, _types, false, reason: suggestion.Reason, model: true);
+                    AddGroup(suggestion.Group, _types, false, reason: suggestion.Reason, model: true);
                 }
             }
-            ConsolidationStatusText.Text = $"Added {suggestions.Count} Model Suggestions. Other Suggestions And Selected Groups Are Kept. Review The Groups, Then Preview Changes. Model Suggestions May Be Incomplete.";
-            return true;
+            ConsolidationStatusText.Text = $"{(result.WasStopped ? "Stopped" : "Review Finished")}: Reviewed {result.Session.ReviewedTypeCount} Of {result.Session.TotalTypeCount} Types. Kept {suggestions.Count} Family Suggestions. Other Suggestions And Selected Groups Are Kept." +
+                (result.Session.IsComplete ? " Review Your Chosen Groups Before Applying." : " Use Resume Type Review For Unreviewed Types.");
+            if (result.Warnings.Count > 0 || result.LastErrorOutput.Length > 0)
+                ConsolidationPreviewText.Text = string.Join("\n", result.Warnings) + (result.LastErrorOutput.Length == 0 ? "" : "\n\nLast Invalid Model Output (For Diagnosis):\n" + result.LastErrorOutput);
+            return !result.WasStopped && (result.Session.IsComplete || result.Session.ReviewedTypeCount > 0);
         }
         catch (OperationCanceledException) { ConsolidationStatusText.Text = "Model Review Stopped. Existing Suggestions And Selections Are Kept."; return false; }
         catch (ContentTypeSuggestionException ex)
