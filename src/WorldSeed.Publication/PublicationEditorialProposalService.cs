@@ -17,7 +17,8 @@ public sealed record PublicationEditorialProposal(
     IReadOnlyList<string> SourceUnitIds,
     string ProposedMarkdown,
     DateTimeOffset CreatedAt,
-    string? ReplacesProposalId);
+    string? ReplacesProposalId,
+    string? TargetTitle = null);
 
 public sealed record PublicationEditorialDecision(
     string Id,
@@ -66,15 +67,15 @@ public static class PublicationEditorialProposalService
         IReadOnlyList<string> sourceUnitIds,
         string proposedMarkdown,
         DateTimeOffset now,
-        PublicationEditorialProposal? prior = null)
+        PublicationEditorialProposal? prior = null,
+        PublicationEditorialTarget? sourcebookTarget = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(sourceUnitIds);
         if (string.IsNullOrWhiteSpace(targetSectionId)) throw new ArgumentException("An editorial target section is required.", nameof(targetSectionId));
         if (string.IsNullOrWhiteSpace(proposedMarkdown)) throw new ArgumentException("An editorial proposal needs Markdown text.", nameof(proposedMarkdown));
 
-        var target = DescribeTargets(snapshot).SingleOrDefault(candidate => string.Equals(candidate.Id, targetSectionId, StringComparison.Ordinal))
-            ?? throw new ArgumentException("The editorial target does not exist in this immutable publication snapshot.", nameof(targetSectionId));
+        var target = PublicationSourcebookService.ResolveTarget(snapshot, targetSectionId, sourcebookTarget?.Title, sourceUnitIds);
         ValidateExactSources(sourceUnitIds, target.SourceUnitIds);
 
         if (prior is not null &&
@@ -87,7 +88,7 @@ public static class PublicationEditorialProposalService
         var revision = (prior?.Revision ?? 0) + 1;
         return new PublicationEditorialProposal(
             $"{seriesId}-r{revision}", seriesId, snapshot.ProjectId, snapshot.Id, target.Id, revision,
-            sourceUnitIds.ToArray(), proposedMarkdown.Trim(), now, prior?.Id);
+            sourceUnitIds.ToArray(), proposedMarkdown.Trim(), now, prior?.Id, sourcebookTarget?.Title);
     }
 
     public static PublicationEditorialDecision Decide(
@@ -117,8 +118,7 @@ public static class PublicationEditorialProposalService
         if (!string.Equals(snapshot.ProjectId, proposal.ProjectId, StringComparison.Ordinal) ||
             !string.Equals(snapshot.Id, proposal.SnapshotId, StringComparison.Ordinal))
             throw new ArgumentException("The editorial proposal must belong to its immutable publication snapshot.", nameof(proposal));
-        var target = DescribeTargets(snapshot).SingleOrDefault(candidate => string.Equals(candidate.Id, proposal.TargetSectionId, StringComparison.Ordinal))
-            ?? throw new ArgumentException("The editorial target does not exist in this immutable publication snapshot.", nameof(proposal));
+        var target = PublicationSourcebookService.ResolveTarget(snapshot, proposal.TargetSectionId, proposal.TargetTitle, proposal.SourceUnitIds);
         ValidateExactSources(proposal.SourceUnitIds, target.SourceUnitIds);
         if (proposal.Revision < 1 || string.IsNullOrWhiteSpace(proposal.Id) || string.IsNullOrWhiteSpace(proposal.SeriesId) || string.IsNullOrWhiteSpace(proposal.ProposedMarkdown))
             throw new ArgumentException("The editorial proposal is incomplete.", nameof(proposal));

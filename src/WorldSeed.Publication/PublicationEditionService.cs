@@ -30,7 +30,8 @@ public sealed record PublicationEdition(
     DateTimeOffset CreatedAt,
     string Markdown,
     string ManifestJson,
-    IReadOnlyList<PublicationEditionEditorialSelection>? EditorialSelections = null);
+    IReadOnlyList<PublicationEditionEditorialSelection>? EditorialSelections = null,
+    IReadOnlyList<PublicationBookChapter>? SourcebookChapters = null);
 
 public sealed record PublicationEditionRevisionRequest(
     string Title,
@@ -41,7 +42,8 @@ public sealed record PublicationEditionRevisionRequest(
     bool MarkReady,
     string? BasedOnEditionId = null,
     int? BasedOnRevision = null,
-    IReadOnlyList<PublicationEditionEditorialSelection>? EditorialSelections = null);
+    IReadOnlyList<PublicationEditionEditorialSelection>? EditorialSelections = null,
+    IReadOnlyList<PublicationBookChapter>? SourcebookChapters = null);
 
 public interface IPublicationEditionStore
 {
@@ -83,6 +85,7 @@ public static class PublicationEditionService
 
         var source = Parse(snapshot);
         ValidatePermutation("top-level section", request.SectionOrder, source.TopLevel.Select(section => section.Id));
+        if (request.SourcebookChapters is not null) PublicationSourcebookService.Validate(snapshot, request.SourcebookChapters);
         ValidateSubset("included section", request.IncludedSectionIds, source.TopLevel.Select(section => section.Id));
         ValidatePermutation("entity section", request.EntitySectionOrder, source.Entities.Select(section => section.Id));
         var editorial = ResolveEditorialSelections(snapshot, request, source, editorialProposals ?? [], editorialDecisions ?? []);
@@ -93,7 +96,7 @@ public static class PublicationEditionService
         var state = request.MarkReady ? PublicationEditionState.Ready : PublicationEditionState.Draft;
         var markdown = Render(snapshot, id, revision, request, source, editorial);
         var manifest = BuildManifest(snapshot, id, seriesId, revision, state, request, now);
-        return new PublicationEdition(id, seriesId, snapshot.ProjectId, snapshot.Id, revision, request.Title.Trim(), Normalize(request.Subtitle), request.SectionOrder.ToArray(), request.IncludedSectionIds.ToArray(), request.EntitySectionOrder.ToArray(), state, now, markdown, manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), request.EditorialSelections?.ToArray() ?? []);
+        return new PublicationEdition(id, seriesId, snapshot.ProjectId, snapshot.Id, revision, request.Title.Trim(), Normalize(request.Subtitle), request.SectionOrder.ToArray(), request.IncludedSectionIds.ToArray(), request.EntitySectionOrder.ToArray(), state, now, markdown, manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), request.EditorialSelections?.ToArray() ?? [], request.SourcebookChapters);
     }
 
     public static IReadOnlyList<PublicationEditionSection> DescribeSections(PublicationSnapshot snapshot)
@@ -104,6 +107,7 @@ public static class PublicationEditionService
 
     private static string Render(PublicationSnapshot snapshot, string editionId, int revision, PublicationEditionRevisionRequest request, ParsedSnapshot source, IReadOnlyDictionary<string, PublicationEditorialProposal> editorial)
     {
+        if (request.SourcebookChapters is not null) return PublicationSourcebookService.Render(snapshot, request.Title, request.Subtitle, request.SourcebookChapters, editorial);
         var top = source.TopLevel.ToDictionary(section => section.Id, StringComparer.Ordinal);
         var entities = source.Entities.ToDictionary(section => section.Id, StringComparer.Ordinal);
         var included = request.IncludedSectionIds.ToHashSet(StringComparer.Ordinal);
@@ -148,6 +152,14 @@ public static class PublicationEditionService
         ["activeGameSchemaId"] = snapshot.ActiveGameSchemaId,
         ["activeGameSchemaRevision"] = snapshot.ActiveGameSchemaRevision,
         ["gameDataFingerprint"] = snapshot.GameDataFingerprint,
+        ["sourcebookChapters"] = JsonSerializer.SerializeToNode(request.SourcebookChapters),
+        ["sourcebookCoverage"] = request.SourcebookChapters is null ? null : JsonSerializer.SerializeToNode(new
+        {
+            assignedUnits = request.SourcebookChapters.SelectMany(chapter => chapter.SourceUnitIds),
+            nonReaderUnits = (snapshot.Units ?? []).Where(unit => !PublicationSourcebookService.Sources(snapshot).Any(source => source.Id == unit.Id)).Select(unit => new { unit.Id, reason = "Empty Structural Metadata Or Evaluation Reference" }),
+            approvedSections = request.EditorialSelections?.Count ?? 0,
+            totalSections = PublicationSourcebookService.Targets(snapshot, request.SourcebookChapters).Count
+        }),
         ["sectionOrder"] = Strings(request.SectionOrder),
         ["includedSectionIds"] = Strings(request.IncludedSectionIds),
         ["entitySectionOrder"] = Strings(request.EntitySectionOrder),
@@ -247,6 +259,7 @@ public static class PublicationEditionService
         var includedSections = request.IncludedSectionIds.ToHashSet(StringComparer.Ordinal);
         var availableTargets = source.TopLevel.Where(section => includedSections.Contains(section.Id) && section.Id != GameContentSectionId).Select(section => section.EditorialTargetId).ToHashSet(StringComparer.Ordinal);
         if (includedSections.Contains(GameContentSectionId)) availableTargets.UnionWith(source.Entities.Select(section => section.EditorialTargetId));
+        if (request.SourcebookChapters is not null) availableTargets = PublicationSourcebookService.Targets(snapshot, request.SourcebookChapters).Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
         var result = new Dictionary<string, PublicationEditorialProposal>(StringComparer.Ordinal);
         foreach (var selection in selections)
         {

@@ -9,7 +9,8 @@ public sealed record PublicationEditorialGenerationRequest(
     PublicationSnapshot Snapshot,
     string TargetSectionId,
     string? DesignerGuidance = null,
-    PublicationEditorialProposal? Prior = null);
+    PublicationEditorialProposal? Prior = null,
+    PublicationEditorialTarget? SourcebookTarget = null);
 
 public sealed record PublicationEditorialGenerationResult(
     PublicationEditorialProposal Proposal,
@@ -26,9 +27,8 @@ public sealed class PublicationEditorialGenerationService(ILanguageModelClient c
     public async Task<PublicationEditorialGenerationResult> GenerateAsync(PublicationEditorialGenerationRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var target = PublicationEditorialProposalService.DescribeTargets(request.Snapshot)
-            .SingleOrDefault(candidate => string.Equals(candidate.Id, request.TargetSectionId, StringComparison.Ordinal))
-            ?? throw new ArgumentException("The editorial target does not exist in this immutable publication snapshot.", nameof(request));
+        var target = PublicationSourcebookService.ResolveTarget(request.Snapshot, request.TargetSectionId,
+            request.SourcebookTarget?.Title, request.SourcebookTarget?.SourceUnitIds);
         if (target.SourceUnitIds.Count > MaximumSourceUnits)
             throw new InvalidOperationException($"This section has {target.SourceUnitIds.Count} source units. Split it before editorial generation; the bounded limit is {MaximumSourceUnits}.");
         if (request.Prior is not null && string.IsNullOrWhiteSpace(request.DesignerGuidance))
@@ -45,18 +45,20 @@ public sealed class PublicationEditorialGenerationService(ILanguageModelClient c
         foreach (var id in target.SourceUnitIds)
         {
             var unit = units[id];
-            source.AppendLine($"SOURCE UNIT {unit.Id} ({unit.Kind})").AppendLine($"TITLE: {unit.Title}").AppendLine(unit.MarkdownBody).AppendLine("END SOURCE UNIT").AppendLine();
+            source.AppendLine($"SOURCE UNIT {unit.Id} ({unit.Kind})").AppendLine($"TITLE: {unit.Title}").AppendLine(PublicationSourcebookService.Body(unit)).AppendLine("END SOURCE UNIT").AppendLine();
         }
+        if (source.Length > 18000) throw new InvalidOperationException("This Section Is Too Large For One Editorial Request. Split The Source Material Into Smaller Sections.");
         var messages = new[]
         {
             new LlmMessage(LlmMessageRole.System, "You are proposing reader-facing Markdown for exactly one TTRPG publication section. Return one JSON object only: {\"proposedMarkdown\":\"...\"}. Faithfully reorganize and clarify only the supplied source units. Preserve all game terms, numbers, conditions, exceptions, and distinctions. Do not add mechanics, examples, lore, advice, IDs, provenance, or facts that are absent from the sources. Do not omit mechanics. This is an editorial proposal requiring designer approval, not canonical game content."),
             new LlmMessage(LlmMessageRole.System, $"Immutable snapshot: {request.Snapshot.Id}\nTarget section: {target.Id} ({target.Title})\nExact source units: {string.Join(", ", target.SourceUnitIds)}\n\n{source}"),
             new LlmMessage(LlmMessageRole.System, request.Prior is null ? "No prior editorial proposal exists." : $"Prior proposal revision {request.Prior.Revision}:\n{request.Prior.ProposedMarkdown}"),
-            new LlmMessage(LlmMessageRole.User, string.IsNullOrWhiteSpace(request.DesignerGuidance) ? "Draft this section for a non-technical reader." : request.DesignerGuidance.Trim())
+            new LlmMessage(LlmMessageRole.User, "Write connected sourcebook prose, not a separate heading and restatement for every source unit. Organize related rules into readable paragraphs and a few descriptive ### subheadings; use tables for repeated comparisons and lists for steps. Start directly with the text, without a chapter title, preamble or conclusion. Keep terminology and every mechanical distinction faithful. " + (string.IsNullOrWhiteSpace(request.DesignerGuidance) ? "Draft this section for a non-technical reader." : request.DesignerGuidance.Trim()))
         };
-        var response = await _client.CompleteAsync(new LlmChatRequest(messages, Temperature: 0.1, MaxOutputTokens: 2400, RequireJsonObject: true), cancellationToken);
+        var outputSchema = JsonNode.Parse("""{"type":"object","required":["proposedMarkdown"],"additionalProperties":false,"properties":{"proposedMarkdown":{"type":"string","minLength":1}}}""");
+        var response = await _client.CompleteAsync(new LlmChatRequest(messages, Temperature: 0.1, MaxOutputTokens: 5000, RequireJsonObject: true, ResponseSchema: outputSchema), cancellationToken);
         var markdown = Parse(response.Content);
-        var proposal = PublicationEditorialProposalService.Create(request.Snapshot, target.Id, target.SourceUnitIds, markdown, DateTimeOffset.UtcNow, request.Prior);
+        var proposal = PublicationEditorialProposalService.Create(request.Snapshot, target.Id, target.SourceUnitIds, markdown, DateTimeOffset.UtcNow, request.Prior, request.SourcebookTarget);
         return new PublicationEditorialGenerationResult(proposal, response.Content);
     }
 
