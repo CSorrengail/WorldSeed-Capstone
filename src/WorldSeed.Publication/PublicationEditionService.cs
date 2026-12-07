@@ -86,6 +86,8 @@ public static class PublicationEditionService
         var source = Parse(snapshot);
         ValidatePermutation("top-level section", request.SectionOrder, source.TopLevel.Select(section => section.Id));
         if (request.SourcebookChapters is not null) PublicationSourcebookService.Validate(snapshot, request.SourcebookChapters);
+        if (request.MarkReady && request.SourcebookChapters?.Any(chapter => chapter.PlacementPending) == true)
+            throw new InvalidOperationException("Finish Or Review Pending Chapter Placement Before Marking This Sourcebook Ready. Saved Draft Progress Was Kept.");
         ValidateSubset("included section", request.IncludedSectionIds, source.TopLevel.Select(section => section.Id));
         ValidatePermutation("entity section", request.EntitySectionOrder, source.Entities.Select(section => section.Id));
         var editorial = ResolveEditorialSelections(snapshot, request, source, editorialProposals ?? [], editorialDecisions ?? []);
@@ -159,6 +161,9 @@ public static class PublicationEditionService
             nonReaderUnits = (snapshot.Units ?? []).Where(unit => !PublicationSourcebookService.Sources(snapshot).Any(source => source.Id == unit.Id)).Select(unit => new { unit.Id, reason = "Empty Structural Metadata Or Evaluation Reference" }),
             approvedSections = request.EditorialSelections?.Count ?? 0,
             totalSections = PublicationSourcebookService.Targets(snapshot, request.SourcebookChapters).Count
+            , duplicateOrigins = PublicationSourcebookService.Sources(snapshot).GroupBy(PublicationSourcebookService.DuplicateKey)
+                .Where(group => group.Count() > 1).Select(group => group.Select(unit => new { unit.Id, unit.Sources }))
+            , reviewNotes = request.SourcebookChapters.SelectMany(chapter => chapter.ReviewNotes ?? new Dictionary<string, string>())
         }),
         ["sectionOrder"] = Strings(request.SectionOrder),
         ["includedSectionIds"] = Strings(request.IncludedSectionIds),

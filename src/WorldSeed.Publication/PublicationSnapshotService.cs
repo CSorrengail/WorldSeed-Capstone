@@ -20,7 +20,8 @@ public sealed record PublicationUnit(
     string? ParentId,
     IReadOnlyList<PublicationUnitSource> Sources,
     string MarkdownBody,
-    string? ReaderMarkdownBody = null);
+    string? ReaderMarkdownBody = null,
+    bool IsTechnicalMetadata = false);
 
 public sealed record PublicationSnapshot(
     string Id,
@@ -164,7 +165,10 @@ public static class PublicationSnapshotService
                 body.AppendLine($"- {Escape(DisplayName(entry))} (`{Escape(DefinitionId(entry) ?? "unknown")}`)");
                 readerBody.AppendLine($"- {Escape(DisplayName(entry))}");
             }
-            units.Add(new PublicationUnit($"value-type:{definitionId}", PublicationUnitKind.ValueType, DisplayName(definition), null, [new("schema-value-type", definitionId)], body.ToString().TrimEnd(), readerBody.ToString().TrimEnd()));
+            var migrationMetadata = (schema["entityTypes"] as JsonArray)?.OfType<JsonObject>().Any(type => type["metadata"]?["mergedContentTypeIds"] is JsonArray
+                && (type["properties"] as JsonArray)?.OfType<JsonObject>().Any(property => property["metadata"]?["name"]?.ToString() == "Original Content Type"
+                    && property["valueType"]?["valueTypeId"]?.ToString() == definitionId) == true) == true;
+            units.Add(new PublicationUnit($"value-type:{definitionId}", PublicationUnitKind.ValueType, DisplayName(definition), null, [new("schema-value-type", definitionId)], body.ToString().TrimEnd(), readerBody.ToString().TrimEnd(), migrationMetadata));
         }
 
         var entityTypes = (schema["entityTypes"] as JsonArray)?.OfType<JsonObject>()
