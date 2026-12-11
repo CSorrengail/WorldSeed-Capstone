@@ -47,6 +47,7 @@ docs/operations/owner-notifications.md
 # Distribution repository: application, deployment and executable tests only.
 # Developer/owner documents and assistant configuration remain local.
 *.md
+!/README.md
 *.docx
 *.pdf
 .codex/
